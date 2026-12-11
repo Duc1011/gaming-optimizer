@@ -45,7 +45,17 @@
     <sys:String x:Key="Str.Tools.Title">GAMING BOOST &amp; CÔNG CỤ NHANH</sys:String>
     <sys:String x:Key="Str.Tools.Boost">Gaming Boost (Runtime)</sys:String>
     <sys:String x:Key="Str.Tools.AutoBoost">Tự bật Gaming Boost mỗi khi mở app</sys:String>
-    <sys:String x:Key="Str.Tools.AutoBoostTip">Lưu trong state.json. Gaming Boost chỉ chạy khi app đang mở và tự nhả timer khi tắt app.</sys:String>
+    <sys:String x:Key="Str.Tools.CloseToTray">Bấm X: thu xuống khay hệ thống (Gaming Boost vẫn chạy)</sys:String>
+    <sys:String x:Key="Str.Tools.CloseToTrayTip">Bật: bấm X chỉ ẩn cửa sổ, app chạy ngầm dưới khay để Gaming Boost tiếp tục hoạt động. Muốn tắt hẳn: chuột phải icon ở khay → Thoát hẳn. Tắt: bấm X là thoát và dừng Gaming Boost như trước.</sys:String>
+    <sys:String x:Key="Str.Tools.StartWithWindows">Khởi động cùng Windows (chạy ngầm dưới khay)</sys:String>
+    <sys:String x:Key="Str.Tools.StartWithWindowsTip">Tạo tác vụ trong Task Scheduler để app tự chạy ngầm (quyền admin, không hiện UAC) khoảng 15 giây sau khi đăng nhập, kể cả khi laptop đang chạy pin. Bật thêm "Tự bật Gaming Boost" để Boost chạy ngay. Tắt công tắc = xoá tác vụ, không để lại gì.</sys:String>
+    <sys:String x:Key="Str.Tray.Tooltip">1-Click Gaming Optimizer</sys:String>
+    <sys:String x:Key="Str.Tray.Open">Mở 1-Click Gaming Optimizer</sys:String>
+    <sys:String x:Key="Str.Tray.Boost">Gaming Boost</sys:String>
+    <sys:String x:Key="Str.Tray.Exit">Thoát hẳn (dừng Gaming Boost)</sys:String>
+    <sys:String x:Key="Str.Tray.HintTitle">Vẫn đang chạy dưới khay</sys:String>
+    <sys:String x:Key="Str.Tray.HintText">Gaming Boost tiếp tục hoạt động. Bấm icon để mở lại; chuột phải → Thoát hẳn để tắt.</sys:String>
+    <sys:String x:Key="Str.Tools.AutoBoostTip">Lưu trong state.json. Gaming Boost chạy khi app đang mở hoặc chạy ngầm dưới khay; Thoát hẳn thì Boost dừng và tự nhả timer.</sys:String>
     <sys:String x:Key="Str.Tools.BoostHint">Timer 0.5 ms (chỉ khi cắm sạc) + tự dọn Standby + ưu tiên CPU game &amp; hạ ứng dụng nền. Tắt là khôi phục ngay.</sys:String>
     <sys:String x:Key="Str.Tools.ProcessBoost">Tăng ưu tiên CPU game (không inject DLL, an toàn Anti-Cheat)</sys:String>
     <sys:String x:Key="Str.Tools.ProcessBoostTip">Tự nhận diện game đang chơi toàn màn hình, đặt mức ưu tiên HIGH và tắt EcoQoS. Tuyệt đối không inject DLL, không chạm tiến trình hệ thống/Anti-Cheat.</sys:String>

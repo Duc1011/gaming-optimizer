@@ -663,8 +663,16 @@
                             </CheckBox>
                             <TextBlock Text="{StaticResource Str.Tools.BoostHint}" Style="{StaticResource MutedText}" FontSize="11.5" Margin="48,3,0,8" />
                             <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding AutoStartGamingBoost, Mode=TwoWay}"
-                                      ToolTip="{StaticResource Str.Tools.AutoBoostTip}" Margin="0,0,0,10">
+                                      ToolTip="{StaticResource Str.Tools.AutoBoostTip}" Margin="0,0,0,7">
                                 <TextBlock Text="{StaticResource Str.Tools.AutoBoost}" FontSize="11.5" TextWrapping="Wrap" />
+                            </CheckBox>
+                            <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding CloseToTray, Mode=TwoWay}"
+                                      ToolTip="{StaticResource Str.Tools.CloseToTrayTip}" Margin="0,0,0,7">
+                                <TextBlock Text="{StaticResource Str.Tools.CloseToTray}" FontSize="11.5" TextWrapping="Wrap" />
+                            </CheckBox>
+                            <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding StartWithWindows, Mode=TwoWay}"
+                                      ToolTip="{StaticResource Str.Tools.StartWithWindowsTip}" Margin="0,0,0,10">
+                                <TextBlock Text="{StaticResource Str.Tools.StartWithWindows}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
 
                             <!-- Live Runtime Boost Status Box -->

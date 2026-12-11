@@ -98,6 +98,19 @@ Rê chuột lên từng hạng mục trong app để xem chính xác registry ke
 
 ---
 
+### Chạy ngầm dưới khay & khởi động cùng Windows
+
+Hai công tắc nằm trong thẻ Công cụ, ngay dưới Gaming Boost:
+
+- **Bấm X: thu xuống khay** (mặc định bật).
+  - Bấm X chỉ ẩn cửa sổ. App vẫn chạy dưới khay hệ thống nên **Gaming Boost tiếp tục hoạt động**.
+  - Bấm vào icon để mở lại cửa sổ. Chuột phải vào icon để mở menu: *Mở*, *Gaming Boost* (bật/tắt nhanh), *Thoát hẳn*. Chọn **Thoát hẳn** thì Boost dừng.
+  - Mở app lần thứ hai chỉ đưa cửa sổ đang chạy lên trước, không tạo bản thứ hai. Nhờ vậy không có hai Boost giành nhau ưu tiên tiến trình.
+- **Khởi động cùng Windows** (mặc định tắt, bạn tự bật).
+  - App tạo một tác vụ trong Task Scheduler. Khoảng 15 giây sau khi đăng nhập, app tự chạy ngầm dưới khay với quyền admin mà không hiện UAC. Tác vụ chạy cả khi laptop dùng pin, ưu tiên tiến trình bình thường.
+  - Muốn Boost chạy ngay khi app tự khởi động thì bật thêm *Tự bật Gaming Boost*.
+  - Tắt công tắc thì tác vụ bị xoá, không để lại gì. Nếu bạn cài app sang chỗ khác, tác vụ tự trỏ sang bản đang chạy.
+
 ### Chung sống với WiFiFix
 
 WiFiFix (Wi-Fi Game Optimizer) giữ **Wi-Fi Max Perf + PCIe ASPM Off** trong mỗi phiên game. Đây là 2 thiết lập power plan trùng với `gpu.pcieaspm` (Esports) và `net.wifipower` (Tùy chỉnh). Từ WiFiFix v1.2:

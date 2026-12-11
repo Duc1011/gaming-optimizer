@@ -25,6 +25,9 @@ public sealed class AppServices : IDisposable
     /// <summary>Starts/stops the user's MSI Afterburner + RTSS in-game overlay.</summary>
     public required IAfterburnerController Afterburner { get; init; }
 
+    /// <summary>"Khởi động cùng Windows" logon task (off unless the user turns it on).</summary>
+    public required AutoStartTask AutoStart { get; init; }
+
     public required ILogSink Log { get; init; }
 
     public required string DataDirectory { get; init; }
@@ -86,6 +89,7 @@ public static class ServiceFactory
             Diagnostics = new DiagnosticService(services, log, boost),
             Boost = boost,
             Afterburner = new WindowsAfterburnerController(),
+            AutoStart = new AutoStartTask(runner, dataDir),
             Log = log,
             DataDirectory = dataDir,
             LogDirectory = logDir,

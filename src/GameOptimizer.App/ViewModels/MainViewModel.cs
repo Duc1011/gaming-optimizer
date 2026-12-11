@@ -89,6 +89,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _app = ServiceFactory.CreateWindows(new CallbackLogSink(OnLog));
         _state = _app.StateStore.Load();
         _autoStartGamingBoost = _state.AutoStartGamingBoost;
+        _closeToTray = _state.CloseToTray;
         _enableProcessBoost = _app.Boost.EnableProcessBoost;
         _enableBackgroundThrottle = _app.Boost.EnableBackgroundThrottle;
 
@@ -598,6 +599,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             CreateRestorePoint = !HasBackup;
             await LoadPersistedStateAsync();
             await InitializeAfterburnerAsync();
+            await LoadAutoStartAsync();
 
             // Re-open on the preset that was last applied so the X/Y counter matches what was optimized.
             var startPreset = HasBackup ? _state.LastAppliedPreset ?? UserPreset.Balanced : UserPreset.Balanced;

@@ -53,6 +53,12 @@ public sealed class AppState
     /// <summary>Turn Gaming Boost on automatically when the app opens.</summary>
     public bool AutoStartGamingBoost { get; set; }
 
+    /// <summary>Closing the window (X) hides the app in the tray so Gaming Boost keeps running; "Thoát hẳn" quits.</summary>
+    public bool CloseToTray { get; set; } = true;
+
+    /// <summary>The one-time "app is still running in the tray" balloon was shown.</summary>
+    public bool TrayHintShown { get; set; }
+
     /// <summary>Registry values ("HKLM\path\value") whose write Windows denied (ACL-locked); see TweakOptions.</summary>
     public List<string> OsLockedRegistryKeys { get; set; } = new();
 }

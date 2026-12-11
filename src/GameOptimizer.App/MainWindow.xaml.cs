@@ -11,6 +11,9 @@ public partial class MainWindow : Window
 {
     private readonly MainViewModel _viewModel;
     private bool _scrollPending;
+    private bool _exitRequested;
+    private bool _disposed;
+    private Task? _initialization;
 
     public MainWindow()
     {
@@ -28,11 +31,75 @@ public partial class MainWindow : Window
         _viewModel.Logs.CollectionChanged += OnLogsChanged;
     }
 
-    private async void OnLoaded(object sender, RoutedEventArgs e) => await _viewModel.InitializeAsync();
+    public MainViewModel ViewModel => _viewModel;
+
+    /// <summary>Raised when X hid the window to the tray (the app keeps running).</summary>
+    public event EventHandler? HiddenToTray;
+
+    private async void OnLoaded(object sender, RoutedEventArgs e) => await EnsureInitializedAsync();
+
+    /// <summary>Hardware detection etc. runs once, whether the window opens normally or starts hidden (--tray).</summary>
+    public Task EnsureInitializedAsync() => _initialization ??= _viewModel.InitializeAsync();
+
+    /// <summary>Start-up from "Khởi động cùng Windows": initialize (auto Gaming Boost) without showing the window.</summary>
+    public void StartHidden() => _ = EnsureInitializedAsync();
+
+    public void ShowFromTray()
+    {
+        if (!IsVisible)
+        {
+            Show();
+        }
+
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
+
+        Activate();
+        // Bring to front even when another app has focus.
+        Topmost = true;
+        Topmost = false;
+        Focus();
+    }
+
+    /// <summary>"Thoát hẳn": really close (stops Gaming Boost, saves state).</summary>
+    public void ExitApp()
+    {
+        _exitRequested = true;
+        DisposeViewModelOnce();
+        Close();
+    }
+
+    /// <summary>Windows is logging off / shutting down: never cancel the close, save and release now.</summary>
+    public void PrepareForSessionEnd()
+    {
+        _exitRequested = true;
+        DisposeViewModelOnce();
+    }
 
     private void OnClosing(object? sender, CancelEventArgs e)
     {
+        if (!_exitRequested && _viewModel.CloseToTray)
+        {
+            e.Cancel = true;
+            Hide();
+            HiddenToTray?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
         // Releases Gaming Boost (timer resolution) before exit.
+        DisposeViewModelOnce();
+    }
+
+    private void DisposeViewModelOnce()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         _viewModel.Dispose();
     }
 
