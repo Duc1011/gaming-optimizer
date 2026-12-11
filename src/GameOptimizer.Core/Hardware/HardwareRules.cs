@@ -1,0 +1,121 @@
+using System.Text.RegularExpressions;
+using GameOptimizer.Core.Models;
+
+namespace GameOptimizer.Hardware;
+
+/// <summary>Pure, unit-testable classification rules used by the detector and by tweaks.</summary>
+public static class HardwareRules
+{
+    // Dual-CCD 3D V-Cache parts (desktop + mobile HX3D) rely on AMD's driver + Balanced plan core
+    // parking to steer games onto the V-Cache CCD; changing the plan or unparking cores hurts them.
+    private static readonly Regex DualCcdX3D = new(@"\b(7900|7950|9900|9950)X3D|\b(7945|9955)HX3D", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex NvidiaHags = new(@"\bRTX\b|\bGTX\s?16\d{2}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex NvidiaDlssFg = new(@"\bRTX\s*(4|5)\d{3}\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // AMD officially supports stable HAGS starting with RDNA 3 (RX 7000) and RX 9000; RX 5000/6000 excluded.
+    private static readonly Regex AmdHags = new(@"\bRX\s?(7|9)\d{3}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex IntelDiscreteArc = new(@"Arc(\(TM\))?\s*[AB]\d{3}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex AmdDiscrete = new(@"\bRX\b|\bPro W|\bVega (56|64)\b|Radeon VII", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly int[] LaptopChassis = { 8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32 };
+    private static readonly int[] DesktopChassis = { 3, 4, 5, 6, 7, 13, 15, 16, 24, 35, 36 };
+
+    private static readonly string[] VirtualAdapterHints =
+    {
+        "virtual", "hyper-v", "vmware", "virtualbox", "vpn", "tap-", "wireguard", "loopback", "tunnel", "zerotier", "tailscale",
+    };
+
+    private static readonly string[] IgnoredGpuHints =
+    {
+        "basic display", "basic render", "remote display", "virtual", "parsec", "idd", "meta virtual",
+    };
+
+    public static bool IsX3D(string cpuName) => cpuName.Contains("X3D", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsDualCcdX3D(string cpuName) => DualCcdX3D.IsMatch(cpuName);
+
+    public static CpuVendor CpuVendorFrom(string vendorIdentifier, string name)
+    {
+        var s = vendorIdentifier + " " + name;
+        if (s.Contains("Intel", StringComparison.OrdinalIgnoreCase))
+        {
+            return CpuVendor.Intel;
+        }
+
+        if (s.Contains("AMD", StringComparison.OrdinalIgnoreCase))
+        {
+            return CpuVendor.Amd;
+        }
+
+        return string.IsNullOrWhiteSpace(s) ? CpuVendor.Unknown : CpuVendor.Other;
+    }
+
+    public static GpuVendor GpuVendorFrom(string pnpDeviceId, string name)
+    {
+        var id = pnpDeviceId.ToUpperInvariant();
+        if (id.Contains("VEN_10DE") || name.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase))
+        {
+            return GpuVendor.Nvidia;
+        }
+
+        if (id.Contains("VEN_1002") || name.Contains("Radeon", StringComparison.OrdinalIgnoreCase) || name.StartsWith("AMD", StringComparison.OrdinalIgnoreCase))
+        {
+            return GpuVendor.Amd;
+        }
+
+        if (id.Contains("VEN_8086") || name.Contains("Intel", StringComparison.OrdinalIgnoreCase))
+        {
+            return GpuVendor.Intel;
+        }
+
+        return GpuVendor.Other;
+    }
+
+    public static bool IsIntegratedGpu(GpuVendor vendor, string name) => vendor switch
+    {
+        // Discrete Arc cards are "Arc A770 / B580"; Core Ultra iGPUs are just "Arc(TM) Graphics".
+        GpuVendor.Intel => !IntelDiscreteArc.IsMatch(name),
+        GpuVendor.Amd => !AmdDiscrete.IsMatch(name),
+        _ => false,
+    };
+
+    public static bool ShouldIgnoreGpu(string name) =>
+        IgnoredGpuHints.Any(h => name.Contains(h, StringComparison.OrdinalIgnoreCase));
+
+    public static bool SupportsHags(GpuInfo gpu) => gpu.Vendor switch
+    {
+        GpuVendor.Nvidia => NvidiaHags.IsMatch(gpu.Name),
+        GpuVendor.Amd => AmdHags.IsMatch(gpu.Name),
+        GpuVendor.Intel => IntelDiscreteArc.IsMatch(gpu.Name),
+        _ => false,
+    };
+
+    /// <summary>NVIDIA RTX 40 / 50 series GPUs supporting DLSS 3/4 Frame Generation (which requires HAGS).</summary>
+    public static bool SupportsDlssFrameGen(GpuInfo gpu) =>
+        gpu.Vendor == GpuVendor.Nvidia && NvidiaDlssFg.IsMatch(gpu.Name);
+
+    /// <summary>True when primary GPU VRAM is known and ≤ 8 GB — HAGS overhead can hurt 1% lows on these cards.</summary>
+    public static bool HagsRiskLowVram(HardwareProfile profile) =>
+        profile.PrimaryGpu is { } gpu && HagsRiskLowVram(gpu);
+
+    public static bool HagsRiskLowVram(GpuInfo gpu) => gpu.VramMb is > 0 and <= 8192;
+
+    /// <summary>True when both an iGPU and a discrete GPU are present (Optimus laptop or dual-GPU desktop).</summary>
+    public static bool IsDualGpu(HardwareProfile profile) => profile.IsDualGpu;
+
+    public static bool IsLaptopChassis(IEnumerable<int> chassisTypes) => chassisTypes.Any(t => LaptopChassis.Contains(t));
+
+    public static bool IsDesktopChassis(IEnumerable<int> chassisTypes) => chassisTypes.Any(t => DesktopChassis.Contains(t));
+
+    public static bool LooksVirtualAdapter(string description) =>
+        VirtualAdapterHints.Any(h => description.Contains(h, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>MSFT_PhysicalDisk MediaType (3 HDD, 4 SSD, 5 SCM) + BusType (17 NVMe).</summary>
+    public static DiskMediaType DiskTypeFrom(int mediaType, int busType) => (mediaType, busType) switch
+    {
+        (_, 17) => DiskMediaType.Nvme,
+        (4, _) or (5, _) => DiskMediaType.Ssd,
+        (3, _) => DiskMediaType.Hdd,
+        _ => DiskMediaType.Unknown,
+    };
+}

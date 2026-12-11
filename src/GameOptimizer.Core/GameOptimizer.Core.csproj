@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Core engine: models, contracts, hardware detection, tweaks, diagnostics.
+    Deliberately has ZERO NuGet dependencies (only the .NET 8 shared framework),
+    so it builds offline and keeps the attack/AV-false-positive surface small.
+    Windows-only implementations are annotated with [SupportedOSPlatform("windows")];
+    the pure logic (selection, snapshots, orchestration) is unit-testable on any OS.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>GameOptimizer</RootNamespace>
+    <AssemblyName>GameOptimizer.Core</AssemblyName>
+    <LangVersion>12</LangVersion>
+    <Version>1.0.0</Version>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="GameOptimizer.Tests" />
+  </ItemGroup>
+
+</Project>

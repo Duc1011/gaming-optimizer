@@ -1,0 +1,79 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+
+    <!-- Vietnamese UI strings. Duplicate this file as Strings.en.xaml to localize. -->
+    <sys:String x:Key="Str.AppTitle">1-Click Gaming Optimizer</sys:String>
+    <sys:String x:Key="Str.AppSubtitle">Tối ưu FPS &amp; 1% Low chỉ với 1 chạm · Có xem trước · Khôi phục 100%</sys:String>
+    <sys:String x:Key="Str.NeedAdmin">Ứng dụng cần quyền Administrator để tối ưu hệ thống. Hãy chạy lại bằng "Run as administrator".</sys:String>
+    <sys:String x:Key="Str.UnexpectedError">Đã xảy ra lỗi không mong muốn. Ứng dụng vẫn tiếp tục chạy và không có thay đổi dở dang nào bị bỏ lại.</sys:String>
+
+    <sys:String x:Key="Str.Hw.Cpu">CPU</sys:String>
+    <sys:String x:Key="Str.Hw.Gpu">GPU</sys:String>
+    <sys:String x:Key="Str.Hw.Ram">RAM</sys:String>
+    <sys:String x:Key="Str.Hw.Storage">Ổ đĩa</sys:String>
+    <sys:String x:Key="Str.Hw.Network">Mạng</sys:String>
+    <sys:String x:Key="Str.Hw.Power">Nguồn</sys:String>
+    <sys:String x:Key="Str.Hw.Os">Windows</sys:String>
+
+    <sys:String x:Key="Str.Health.VbsTitle">VBS / MEMORY INTEGRITY · CHỈ CHẨN ĐOÁN</sys:String>
+    <sys:String x:Key="Str.Health.HagsTitle">HAGS &amp; VRAM GPU</sys:String>
+    <sys:String x:Key="Str.Health.HogsTitle">ỨNG DỤNG NỀN NGỐN GPU / RAM</sys:String>
+
+    <sys:String x:Key="Str.Preset.Title">CHẾ ĐỘ TỐI ƯU</sys:String>
+    <sys:String x:Key="Str.Preset.Cool">Siêu mát</sys:String>
+    <sys:String x:Key="Str.Preset.CoolTip">Siêu mát: máy mát và êm nhất. Giữ các mục an toàn của Cân bằng, tắt Turbo Boost CPU khi cắm sạc (laptop) và tự hoàn tác các mục làm nóng máy đã áp dụng trước đó. Đổi lại game nặng CPU có thể giảm FPS.</sys:String>
+    <sys:String x:Key="Str.Preset.Balanced">Cân bằng</sys:String>
+    <sys:String x:Key="Str.Preset.BalancedTip">Cân bằng (Balanced FPS): Tối ưu FPS &amp; 1% Low an toàn tuyệt đối (Windowed Opt, GameDVR Off, VisualFX/DWM Off, Background Bloat Off, Shader Cache, Power Plan chuẩn kiến trúc CPU).</sys:String>
+    <sys:String x:Key="Str.Preset.Competitive">Esports</sys:String>
+    <sys:String x:Key="Str.Preset.CompetitiveTip">Esports (Max FPS): Tối ưu triệt để FPS &amp; 1% Low (thêm Core Unparking cho desktop phù hợp, Win11 Global Timer, GPU Power Max Perf / AMD ULPS Off, tự động tắt HAGS nếu GPU ≤8 GB không có DLSS FG).</sys:String>
+    <sys:String x:Key="Str.Preset.Custom">Tùy chỉnh</sys:String>
+    <sys:String x:Key="Str.Preset.CustomTip">Tùy chỉnh (Custom): Cho phép bật/tắt chi tiết từng mục, bao gồm HAGS (kèm cảnh báo VRAM/OBS), MPO, và nhóm Mạng / Ping (không tăng FPS) tách biệt rõ ràng.</sys:String>
+    <sys:String x:Key="Str.Button.OptimizeBottom">1 CHẠM</sys:String>
+    <sys:String x:Key="Str.Button.DryRun">Xem trước (Dry-Run)</sys:String>
+    <sys:String x:Key="Str.Button.RestoreBig">↺  Khôi phục mặc định (hoàn tác 1 chạm)</sys:String>
+    <sys:String x:Key="Str.Button.OptimizedHint">Bấm để kiểm tra / áp dụng lại</sys:String>
+    <sys:String x:Key="Str.Option.RestorePoint">Tạo điểm khôi phục Windows trước khi tối ưu</sys:String>
+
+    <sys:String x:Key="Str.Metrics.Title">TRƯỚC / SAU (FPS &amp; HỆ THỐNG)</sys:String>
+    <sys:String x:Key="Str.Metrics.Item">Chỉ số</sys:String>
+    <sys:String x:Key="Str.Metrics.Before">Trước</sys:String>
+    <sys:String x:Key="Str.Metrics.After">Sau</sys:String>
+    <sys:String x:Key="Str.Metrics.Refresh">Đo lại</sys:String>
+    <sys:String x:Key="Str.Metrics.MeasurePing">Đo Ping</sys:String>
+
+    <sys:String x:Key="Str.Tools.Title">GAMING BOOST &amp; CÔNG CỤ NHANH</sys:String>
+    <sys:String x:Key="Str.Tools.Boost">Gaming Boost (Runtime)</sys:String>
+    <sys:String x:Key="Str.Tools.AutoBoost">Tự bật Gaming Boost mỗi khi mở app</sys:String>
+    <sys:String x:Key="Str.Tools.AutoBoostTip">Lưu trong state.json. Gaming Boost chỉ chạy khi app đang mở và tự nhả timer khi tắt app.</sys:String>
+    <sys:String x:Key="Str.Tools.BoostHint">Timer 0.5 ms (chỉ khi cắm sạc) + tự dọn Standby + ưu tiên CPU game &amp; hạ ứng dụng nền. Tắt là khôi phục ngay.</sys:String>
+    <sys:String x:Key="Str.Tools.ProcessBoost">Tăng ưu tiên CPU game (không inject DLL, an toàn Anti-Cheat)</sys:String>
+    <sys:String x:Key="Str.Tools.ProcessBoostTip">Tự nhận diện game đang chơi toàn màn hình, đặt mức ưu tiên HIGH và tắt EcoQoS. Tuyệt đối không inject DLL, không chạm tiến trình hệ thống/Anti-Cheat.</sys:String>
+    <sys:String x:Key="Str.Tools.BgThrottle">Hạ ưu tiên ứng dụng nền ngốn tài nguyên khi chơi game</sys:String>
+    <sys:String x:Key="Str.Tools.BgThrottleTip">Hạ trình duyệt, overlay, ứng dụng nền nặng xuống BELOW_NORMAL + EcoQoS khi bạn đang trong game và khôi phục ngay khi thoát game.</sys:String>
+    <sys:String x:Key="Str.Tools.Purge">Dọn RAM Standby</sys:String>
+    <sys:String x:Key="Str.Tools.NetworkSection">MẠNG / PING (KHÔNG TĂNG FPS)</sys:String>
+    <sys:String x:Key="Str.Tools.Flush">Flush DNS / ARP</sys:String>
+    <sys:String x:Key="Str.Tools.Dns">DNS nhanh</sys:String>
+    <sys:String x:Key="Str.Tools.DnsAuto">Tự động</sys:String>
+
+    <sys:String x:Key="Str.GamePref.Title">Ép GPU rời Hiệu năng cao cho từng Game (.exe)</sys:String>
+    <sys:String x:Key="Str.GamePref.Add">+ Thêm Game (.exe)</sys:String>
+    <sys:String x:Key="Str.GamePref.Apply">Áp dụng GPU</sys:String>
+    <sys:String x:Key="Str.GamePref.Empty">Chưa chọn game — bấm "+ Thêm Game (.exe)" để khóa game chạy GPU rời (đặc biệt hiệu quả trên Laptop Optimus / 2 GPU).</sys:String>
+
+    <sys:String x:Key="Str.Tweaks.Title">HẠNG MỤC TỐI ƯU</sys:String>
+    <sys:String x:Key="Str.Tweaks.CustomHint">Chọn "Tùy chỉnh" để bật/tắt từng mục · Nhóm Mạng / Ping (không tăng FPS) tách riêng ở cuối.</sys:String>
+
+    <sys:String x:Key="Str.Log.Title">NHẬT KÝ THỜI GIAN THỰC</sys:String>
+    <sys:String x:Key="Str.Log.OpenFolder">Mở thư mục log</sys:String>
+    <sys:String x:Key="Str.Log.Clear">Xóa màn hình</sys:String>
+
+    <sys:String x:Key="Str.Reboot.Banner">Một số thay đổi cần khởi động lại máy để có hiệu lực đầy đủ.</sys:String>
+    <sys:String x:Key="Str.AntiCheatNote">Không tắt Defender / Firewall / Core Isolation / TPM / Secure Boot · Không đụng Pagefile · Tương thích Anti-Cheat</sys:String>
+    <sys:String x:Key="Str.Tools.Afterburner">MSI Afterburner · hiện FPS / nhiệt độ trong game</sys:String>
+    <sys:String x:Key="Str.Tools.AfterburnerTip">BẬT: mở MSI Afterburner (nó tự chạy RTSS để hiện FPS, nhiệt độ ngay trong game). TẮT: đóng Afterburner và RTSS. App chỉ mở/đóng chương trình bạn đã cài, không chỉnh xung GPU và không can thiệp vào game. Nên bật/tắt khi đang ở ngoài game.</sys:String>
+    <sys:String x:Key="Str.Tools.AfterburnerPick">Chọn file MSIAfterburner.exe…</sys:String>
+    <sys:String x:Key="Str.Tools.CpuLoadTest">Đo xung CPU khi tải (2 giây)</sys:String>
+    <sys:String x:Key="Str.Tools.CpuLoadTestTip">Cho mọi nhân CPU chạy hết công suất 2 giây và đo xung thực tế (bộ đếm hiệu năng của Windows). Xung cao nhất vượt xung gốc = Turbo Boost đang bật; ≈ xung gốc = Turbo Boost tắt (chế độ Siêu mát có hiệu lực).</sys:String>
+</ResourceDictionary>

@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    WPF front-end (UI module). Publish as a single self-contained .exe:
+      dotnet publish src\GameOptimizer.App -c Release -r win-x64
+    The UAC manifest requests Administrator (required for HKLM / power / NIC changes).
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>12</LangVersion>
+    <RootNamespace>GameOptimizer.UI</RootNamespace>
+    <AssemblyName>GameOptimizer</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Icon of the .exe; WPF windows without an explicit Icon reuse it for title bar and taskbar. -->
+    <ApplicationIcon>Resources\app.ico</ApplicationIcon>
+    <Version>1.0.0</Version>
+    <Product>1-Click Gaming Optimizer</Product>
+    <Description>Tối ưu Windows cho chơi game chỉ với 1 chạm — có Dry-Run và Khôi phục 100%.</Description>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+
+    <!-- Single-file publish settings (only used by dotnet publish). -->
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>true</SelfContained>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>embedded</DebugType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\GameOptimizer.Core\GameOptimizer.Core.csproj" />
+  </ItemGroup>
+
+</Project>

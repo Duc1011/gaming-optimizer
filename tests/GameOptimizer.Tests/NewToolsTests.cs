@@ -1,0 +1,234 @@
+using GameOptimizer.Core.Constants;
+using GameOptimizer.Core.Contracts;
+using GameOptimizer.Core.Engine;
+using GameOptimizer.Core.Models;
+using GameOptimizer.Core.Safety;
+using GameOptimizer.Diagnostics;
+using GameOptimizer.Tweaks.Cpu;
+
+namespace GameOptimizer.Tests;
+
+/// <summary>
+/// Features added after the WinTuner comparison: "Laptop mát" (CPU boost off on AC), real CPU clock / NVIDIA telemetry,
+/// power-setting drift detection, and the MSI Afterburner locator.
+/// </summary>
+public sealed class NewToolsTests
+{
+    private static TweakContext Ctx(TestEnvironment env, UserPreset preset = UserPreset.Custom) =>
+        new(env.Profile, env.Services, preset, env.Options, env.Log);
+
+    private static uint? BoostAc(TestEnvironment env, Guid scheme) =>
+        env.Power.ReadAcValueIndex(scheme, PowerGuids.SubProcessor, PowerGuids.ProcessorPerformanceBoostMode);
+
+    // ------------------------------------------------------------------ Laptop mát
+
+    [Test]
+    public void LaptopCool_OnlyLaptops_AndOnlyInCustom()
+    {
+        var tweak = new LaptopCoolTweak();
+        Assert.False(tweak.IsSupported(Profiles.Desktop()).Supported, "desktop → not supported");
+        Assert.True(tweak.IsSupported(Profiles.Laptop(onBattery: false)).Supported, "laptop → supported");
+        Assert.Equal(PresetLevel.CustomOnly, tweak.MinPreset, "never part of Cân bằng / Esports");
+    }
+
+    [Test]
+    public void LaptopCool_DisablesBoostOnAc_LeavesDcAlone_AndRestoresExactValue()
+    {
+        using var env = new TestEnvironment(Profiles.Laptop(onBattery: false));
+        var scheme = env.Power.Active;
+        env.Power.AcValues[(scheme, PowerGuids.SubProcessor, PowerGuids.ProcessorPerformanceBoostMode)] = 2; // Aggressive
+
+        var tweak = new LaptopCoolTweak();
+        var ctx = Ctx(env);
+        var snap = tweak.CaptureSnapshot(ctx)!;
+        Assert.Equal(TweakOutcome.Applied, tweak.Apply(ctx, false).Outcome);
+        Assert.Equal(0u, BoostAc(env, scheme), "boost disabled on AC");
+        Assert.True(tweak.Verify(ctx), "verified");
+
+        tweak.Revert(ctx, snap);
+        Assert.Equal(2u, BoostAc(env, scheme), "original Aggressive restored, not a guessed default");
+    }
+
+    [Test]
+    public void LaptopCool_DryRun_WritesNothing()
+    {
+        using var env = new TestEnvironment(Profiles.Laptop(onBattery: false));
+        var mutations = env.Power.Mutations;
+        var res = new LaptopCoolTweak().Apply(new TweakContext(env.Profile, env.Services.AsReadOnly(), UserPreset.Custom, env.Options, env.Log), true);
+        Assert.Equal(TweakOutcome.WouldApply, res.Outcome);
+        Assert.Equal(mutations, env.Power.Mutations, "no power writes in dry-run");
+    }
+
+    [Test]
+    public void LaptopCool_FullCustomRun_ThenRestore_PowerStateExactlyAsBefore()
+    {
+        using var env = new TestEnvironment(Profiles.Laptop(onBattery: false));
+        env.Power.AcValues[(env.Power.Active, PowerGuids.SubProcessor, PowerGuids.ProcessorPerformanceBoostMode)] = 2;
+        var before = string.Join("|", env.Power.AcValues.OrderBy(k => k.Key.ToString()).Select(k => $"{k.Key}={k.Value}")) + "|" + env.Power.Active;
+
+        var report = env.Run(UserPreset.Custom, dryRun: false, custom: new[] { LaptopCoolTweak.TweakId });
+        Assert.Equal(TweakOutcome.Applied, report.Results.Single(r => r.TweakId == LaptopCoolTweak.TweakId).Outcome);
+
+        env.Orchestrator.Restore(env.Profile, options: env.Options);
+        var after = string.Join("|", env.Power.AcValues.OrderBy(k => k.Key.ToString()).Select(k => $"{k.Key}={k.Value}")) + "|" + env.Power.Active;
+        Assert.Equal(before, after, "power settings exactly as before");
+    }
+
+    // ------------------------------------------------------------------ telemetry
+
+    [Test]
+    public void NvidiaSmi_Parsing_HandlesNumbersAndNotAvailable()
+    {
+        var full = TelemetryFormat.ParseNvidiaSmi("61, 1530, 42.17\r\n");
+        Assert.Equal(61d, full!.TemperatureC);
+        Assert.Equal(1530d, full.GraphicsClockMhz);
+        Assert.Equal(42.17, full.PowerWatts);
+
+        var noPower = TelemetryFormat.ParseNvidiaSmi("45, 210, [N/A]");
+        Assert.True(noPower!.PowerWatts is null, "laptop GPUs may not report power");
+        Assert.Equal("45°C · 210 MHz", TelemetryFormat.FormatGpu(noPower, string.Empty));
+
+        Assert.True(TelemetryFormat.ParseNvidiaSmi("") is null, "empty → null");
+        Assert.True(TelemetryFormat.ParseNvidiaSmi("NVIDIA-SMI has failed") is null, "error text → null");
+        Assert.Equal("Không có GPU NVIDIA", TelemetryFormat.FormatGpu(null, "Không có GPU NVIDIA"));
+    }
+
+    [Test]
+    public void CpuClock_Format_ShowsPercentOfBase()
+    {
+        Assert.Equal("2.88 GHz (90% xung gốc 3.20 GHz)", TelemetryFormat.FormatCpu(2880, 3200));
+        Assert.Equal("—", TelemetryFormat.FormatCpu(null, 3200));
+    }
+
+    [Test]
+    public void CpuLoadProbe_ReportsPeakAndAverage_AndDetectsBoostOff()
+    {
+        var native = new FakeNative
+        {
+            CpuReadings = new() { new(3150, 3200, 98.4), new(3200, 3200, 100), new(3180, 3200, 99.4) },
+        };
+        var off = CpuLoadProbe.Run(native, TimeSpan.FromMilliseconds(120), workerCount: 2)!;
+        Assert.Equal(3200d, off.PeakMhz);
+        Assert.True(off.BoostLooksDisabled, "peak ≈ base → boost off");
+        Assert.True(TelemetryFormat.DescribeLoadTest(off).Contains("Turbo Boost đang TẮT", StringComparison.Ordinal));
+
+        var on = CpuLoadProbe.Run(new FakeNative { CpuReadings = new() { new(4650, 3200, 145) } }, TimeSpan.FromMilliseconds(60), 1)!;
+        Assert.False(on.BoostLooksDisabled, "4.65 GHz on a 3.2 GHz base → boost on");
+
+        Assert.True(CpuLoadProbe.Run(new FakeNative { CpuReadings = null }, TimeSpan.FromMilliseconds(60), 1) is null, "counter unavailable → null, threads stopped");
+    }
+
+    [Test]
+    public void Diagnostics_LaptopOnBattery_DoesNotWakeDgpu_OnAcMeasures()
+    {
+        using var env = new TestEnvironment(Profiles.Laptop(onBattery: true));
+        env.Native.CurrentPowerSource = PowerSource.Battery;
+        var plan = env.Orchestrator.BuildPlan(env.Profile, UserPreset.Balanced);
+        var diag = new DiagnosticService(env.Services, env.Log);
+
+        var onBattery = diag.CaptureAsync(env.Profile, plan, UserPreset.Balanced, env.Options).GetAwaiter().GetResult();
+        Assert.Equal(0, env.Native.GpuQueries, "nvidia-smi not run on battery");
+        Assert.True(onBattery.GpuNote.Contains("pin", StringComparison.Ordinal), onBattery.GpuNote);
+        Assert.Equal(2900d, onBattery.CpuEffectiveMhz, "CPU clock captured");
+
+        env.Native.CurrentPowerSource = PowerSource.Ac;
+        var onAc = diag.CaptureAsync(env.Profile, plan, UserPreset.Balanced, env.Options).GetAwaiter().GetResult();
+        Assert.Equal(1, env.Native.GpuQueries, "measured on AC");
+        var rows = DiagnosticComparer.Compare(onBattery, onAc);
+        Assert.Equal("52°C · 1395 MHz · 19 W", rows.Single(r => r.Key == "gpu").AfterText);
+        Assert.True(rows.Any(r => r.Key == "cpuclk"), "CPU clock row present");
+    }
+
+    // ------------------------------------------------------------------ power drift
+
+    private static PowerFingerprint Fp(Guid scheme, uint boost, uint max = 100, Guid? overlay = null, PowerSource src = PowerSource.Ac) =>
+        new(scheme, overlay ?? PowerGuids.OverlayBestPerformance, boost, max, src);
+
+    [Test]
+    public void PowerDrift_DetectsBoostAndMaxStateChanges_LikeWinTunerCoolMode()
+    {
+        var expected = Fp(PowerGuids.Balanced, boost: 2);
+        var winTunerCool = Fp(PowerGuids.Balanced, boost: 0, max: 80, overlay: PowerGuids.OverlayBetterBattery);
+        var changes = PowerDrift.Describe(expected, winTunerCool, _ => "Balanced");
+        Assert.Equal(3, changes.Count, string.Join(" | ", changes));
+        var warning = PowerDrift.BuildWarning(changes, PowerDrift.FindRunningPowerTools(new[] { "explorer", "WinTuner", "Discord" }))!;
+        Assert.True(warning.Contains("WinTuner", StringComparison.Ordinal), "names the running tool");
+        Assert.True(warning.Contains("Turbo Boost CPU: Aggressive → Tắt", StringComparison.Ordinal), warning);
+    }
+
+    [Test]
+    public void PowerDrift_OverlayChangeFromUnplugging_IsNotReported()
+    {
+        var onAc = Fp(PowerGuids.Balanced, 2, overlay: PowerGuids.OverlayBestPerformance, src: PowerSource.Ac);
+        var onBattery = Fp(PowerGuids.Balanced, 2, overlay: PowerGuids.OverlayBetterBattery, src: PowerSource.Battery);
+        Assert.Equal(0, PowerDrift.Describe(onAc, onBattery, _ => "x").Count, "Windows keeps a separate overlay per power source");
+        Assert.True(PowerDrift.BuildWarning(Array.Empty<string>(), Array.Empty<string>()) is null, "no change → no banner");
+    }
+
+    [Test]
+    public void PowerDrift_PlanSwitch_IsReported_WithSchemeNames()
+    {
+        var changes = PowerDrift.Describe(
+            Fp(PowerGuids.HighPerformance, 2),
+            Fp(PowerGuids.Balanced, 2),
+            id => id == PowerGuids.Balanced ? "Balanced" : "High performance");
+        Assert.Equal("Power Plan: High performance → Balanced", string.Join("|", changes));
+    }
+
+    [Test]
+    public void PowerFingerprint_RecordedOnlyForPowerTweakRuns_ClearedOnRestore_SurvivesJson()
+    {
+        using var env = new TestEnvironment(Profiles.Laptop(onBattery: false));
+        var state = new AppState();
+        var fp = PowerDrift.Capture(env.Power, env.Native)!;
+
+        AppStateRecorder.RecordPowerFingerprint(state, new[] { "sys.visualfx" }, fp, dryRun: false);
+        Assert.True(state.PowerAfterApply is null, "no power tweak in the run → nothing recorded");
+        AppStateRecorder.RecordPowerFingerprint(state, new[] { LaptopCoolTweak.TweakId }, fp, dryRun: true);
+        Assert.True(state.PowerAfterApply is null, "dry-run → nothing recorded");
+        AppStateRecorder.RecordPowerFingerprint(state, new[] { LaptopCoolTweak.TweakId }, fp, dryRun: false);
+        Assert.True(state.PowerAfterApply is not null, "recorded");
+
+        var store = new JsonAppStateStore(Path.Combine(env.WorkDir, "state.json"));
+        store.Save(state);
+        var loaded = store.Load().PowerAfterApply!;
+        Assert.Equal(fp, loaded, "fingerprint round-trips through state.json");
+
+        AppStateRecorder.RecordRestore(state, new RunReport(), backupRemains: false, env.Catalog, env.Options, DateTime.UtcNow);
+        Assert.True(state.PowerAfterApply is null, "restore → nothing to compare against");
+    }
+
+    // ------------------------------------------------------------------ Afterburner locator
+
+    [Test]
+    public void AfterburnerLocator_NormalizesFoldersQuotesAndIconRefs()
+    {
+        const string exe = @"C:\Program Files (x86)\MSI Afterburner\MSIAfterburner.exe";
+        Assert.Equal(exe, AfterburnerLocator.Normalize(@"C:\Program Files (x86)\MSI Afterburner"));
+        Assert.Equal(exe, AfterburnerLocator.Normalize(@"C:\Program Files (x86)\MSI Afterburner\"));
+        Assert.Equal(exe, AfterburnerLocator.Normalize("\"" + exe + "\",0"));
+        Assert.Equal(exe, AfterburnerLocator.Normalize(exe + " /s"));
+        Assert.True(AfterburnerLocator.Normalize(@"C:\Tools\notepad.exe") is null, "other exe rejected");
+        Assert.True(AfterburnerLocator.Normalize("  ") is null, "blank rejected");
+    }
+
+    [Test]
+    public void AfterburnerLocator_PicksFirstExistingCandidate_UserPathFirst()
+    {
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            @"D:\Portable\AB\MSIAfterburner.exe",
+            @"C:\Program Files (x86)\MSI Afterburner\MSIAfterburner.exe",
+        };
+        var found = AfterburnerLocator.Locate(
+            new[] { @"D:\Portable\AB\MSIAfterburner.exe", null, @"C:\Program Files (x86)\MSI Afterburner" },
+            existing.Contains);
+        Assert.Equal(@"D:\Portable\AB\MSIAfterburner.exe", found, "user-chosen path wins");
+
+        var fallback = AfterburnerLocator.Locate(new[] { @"E:\gone\MSIAfterburner.exe", @"C:\Program Files (x86)\MSI Afterburner" }, existing.Contains);
+        Assert.Equal(@"C:\Program Files (x86)\MSI Afterburner\MSIAfterburner.exe", fallback, "stale path skipped");
+        Assert.True(AfterburnerLocator.Locate(new string?[] { null }, existing.Contains) is null, "not installed → null");
+        Assert.True(AfterburnerLocator.IsRtssPath(@"C:\Program Files (x86)\RivaTuner Statistics Server\EncoderServer64.exe"), "RTSS helper");
+        Assert.False(AfterburnerLocator.IsRtssPath(@"C:\OtherApp\EncoderServer64.exe"), "same name elsewhere is not touched");
+    }
+}

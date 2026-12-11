@@ -1,0 +1,131 @@
+using System.Collections.Concurrent;
+using GameOptimizer.Core.Constants;
+using GameOptimizer.Core.Models;
+using GameOptimizer.Core.Safety;
+
+namespace GameOptimizer.Core.Contracts;
+
+/// <summary>Bundle of system services a tweak may use.</summary>
+public sealed class SystemServices
+{
+    public SystemServices(
+        IRegistryAccess registry,
+        IPowerService power,
+        INetworkService network,
+        INativeSystem native,
+        bool isReadOnly = false,
+        INvApiService? nvApi = null,
+        IMachinePolicyService? machinePolicy = null)
+    {
+        Registry = registry;
+        Power = power;
+        Network = network;
+        Native = native;
+        NvApi = nvApi ?? NullNvApiService.Instance;
+        MachinePolicy = machinePolicy ?? NullMachinePolicyService.Instance;
+        IsReadOnly = isReadOnly;
+    }
+
+    public IRegistryAccess Registry { get; }
+
+    public IPowerService Power { get; }
+
+    public INetworkService Network { get; }
+
+    public INativeSystem Native { get; }
+
+    public INvApiService NvApi { get; }
+
+    /// <summary>Local Group Policy fallback for OS-protected HKLM\Software\Policies values.</summary>
+    public IMachinePolicyService MachinePolicy { get; }
+
+    /// <summary>True for the Dry-Run view: every write throws <see cref="DryRunViolationException"/>.</summary>
+    public bool IsReadOnly { get; }
+
+    public SystemServices AsReadOnly() =>
+        IsReadOnly
+            ? this
+            : new SystemServices(
+                new ReadOnlyRegistryAccess(Registry),
+                new ReadOnlyPowerService(Power),
+                new ReadOnlyNetworkService(Network),
+                new ReadOnlyNativeSystem(Native),
+                isReadOnly: true,
+                nvApi: new ReadOnlyNvApiService(NvApi),
+                machinePolicy: new ReadOnlyMachinePolicyService(MachinePolicy));
+}
+
+public sealed class TweakOptions
+{
+    public DnsProvider Dns { get; set; } = DnsProvider.Cloudflare;
+
+    /// <summary>Overrides temp roots (tests). Null = %TEMP% and %SystemRoot%\Temp.</summary>
+    public IReadOnlyList<string>? TempRootsOverride { get; set; }
+
+    /// <summary>Overrides shader cache roots (tests). Null = vendor defaults under %LOCALAPPDATA%.</summary>
+    public IReadOnlyList<string>? ShaderRootsOverride { get; set; }
+
+    public TimeSpan TempMinAge { get; set; } = TimeSpan.FromHours(24);
+
+    /// <summary>Full paths to game executables for Per-Game High Performance GPU preference (gpu.gamepref).</summary>
+    public List<string> GameExecutablePaths { get; set; } = new();
+
+    /// <summary>Subset of <see cref="GameExecutablePaths"/> the user added (persisted; Gaming Boost targets).</summary>
+    public List<string> UserGameExecutablePaths { get; set; } = new();
+
+    /// <summary>Exes the user removed: excluded from UserGpuPreferences re-loading and from auto-discovery.</summary>
+    public List<string> ExcludedGameExecutablePaths { get; set; } = new();
+
+    /// <summary>Desired NVIDIA Shader Disk Cache max size in MB (default 10 GB; 0xFFFFFFFF = Unlimited).</summary>
+    public uint NvidiaShaderCacheMb { get; set; } = NvApiConstants.ShaderCache10Gb;
+
+    // Registry values ("HKLM\path\value") whose write was denied by OS ACLs. Persisted in state.json so a fresh
+    // app instance after a reboot still knows they are OS-locked and does not report "not optimal" for them.
+    private readonly ConcurrentDictionary<string, byte> _osLockedKeys = new(StringComparer.OrdinalIgnoreCase);
+
+    public IReadOnlyCollection<string> OsLockedRegistryKeys => _osLockedKeys.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+
+    public bool IsOsLocked(string display) => _osLockedKeys.ContainsKey(display);
+
+    public void MarkOsLocked(string display) => _osLockedKeys.TryAdd(display, 0);
+
+    public void ClearOsLocked(string display) => _osLockedKeys.TryRemove(display, out _);
+
+    public void LoadOsLockedKeys(IEnumerable<string> keys)
+    {
+        _osLockedKeys.Clear();
+        foreach (var k in keys.Where(k => !string.IsNullOrWhiteSpace(k)))
+        {
+            _osLockedKeys.TryAdd(k, 0);
+        }
+    }
+}
+
+public sealed class TweakContext
+{
+    public TweakContext(
+        HardwareProfile profile,
+        SystemServices services,
+        UserPreset preset,
+        TweakOptions options,
+        ILogSink log)
+    {
+        Profile = profile;
+        Services = services;
+        Preset = preset;
+        Options = options;
+        Log = log;
+    }
+
+    public HardwareProfile Profile { get; }
+
+    public SystemServices Services { get; }
+
+    public UserPreset Preset { get; }
+
+    public TweakOptions Options { get; }
+
+    public ILogSink Log { get; }
+
+    public bool IsReadOnly => Services.IsReadOnly;
+}

@@ -1,0 +1,612 @@
+using System.Text;
+using GameOptimizer.Core.Constants;
+using GameOptimizer.Core.Contracts;
+using GameOptimizer.Core.Models;
+
+namespace GameOptimizer.Tests;
+
+/// <summary>In-memory registry that counts every write.</summary>
+public sealed class FakeRegistry : IRegistryAccess
+{
+    private readonly Dictionary<string, Dictionary<string, RegValue>> _keys = new(StringComparer.OrdinalIgnoreCase);
+
+    public int WriteCount { get; private set; }
+
+    public HashSet<string> ReadDeniedKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public HashSet<string> WriteDeniedKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string K(RegHive hive, string path) => (hive == RegHive.LocalMachine ? "HKLM\\" : "HKCU\\") + path.Trim('\\');
+
+    public void DenyRead(RegHive hive, string keyPath) => ReadDeniedKeys.Add(K(hive, keyPath));
+
+    public void DenyWrite(RegHive hive, string keyPath) => WriteDeniedKeys.Add(K(hive, keyPath));
+
+    public FakeRegistry SeedKey(RegHive hive, string path)
+    {
+        if (!_keys.ContainsKey(K(hive, path)))
+        {
+            _keys[K(hive, path)] = new Dictionary<string, RegValue>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        return this;
+    }
+
+    public FakeRegistry Seed(RegHive hive, string path, string name, RegValue value)
+    {
+        SeedKey(hive, path);
+        _keys[K(hive, path)][name] = value;
+        return this;
+    }
+
+    public bool KeyExists(RegHive hive, string keyPath)
+    {
+        var k = K(hive, keyPath);
+        if (ReadDeniedKeys.Contains(k))
+        {
+            throw new UnauthorizedAccessException($"Access denied (read): {k}");
+        }
+
+        return _keys.ContainsKey(k) || _keys.Keys.Any(x => x.StartsWith(k + "\\", StringComparison.OrdinalIgnoreCase));
+    }
+
+    public RegValue? GetValue(RegHive hive, string keyPath, string valueName)
+    {
+        var k = K(hive, keyPath);
+        if (ReadDeniedKeys.Contains(k))
+        {
+            throw new UnauthorizedAccessException($"Access denied (read): {k}");
+        }
+
+        return _keys.TryGetValue(k, out var values) && values.TryGetValue(valueName, out var v) ? v : null;
+    }
+
+    public void SetValue(RegHive hive, string keyPath, string valueName, RegValue value)
+    {
+        var k = K(hive, keyPath);
+        if (WriteDeniedKeys.Contains(k))
+        {
+            throw new UnauthorizedAccessException($"Access denied (write): {k}");
+        }
+
+        WriteCount++;
+        SeedKey(hive, keyPath);
+        _keys[k][valueName] = value;
+    }
+
+    public void DeleteValue(RegHive hive, string keyPath, string valueName)
+    {
+        var k = K(hive, keyPath);
+        if (WriteDeniedKeys.Contains(k))
+        {
+            throw new UnauthorizedAccessException($"Access denied (delete): {k}");
+        }
+
+        WriteCount++;
+        if (_keys.TryGetValue(k, out var values))
+        {
+            values.Remove(valueName);
+        }
+    }
+
+    public void DeleteKeyIfEmpty(RegHive hive, string keyPath)
+    {
+        var k = K(hive, keyPath);
+        if (WriteDeniedKeys.Contains(k))
+        {
+            throw new UnauthorizedAccessException($"Access denied (delete key): {k}");
+        }
+
+        WriteCount++;
+        if (_keys.TryGetValue(k, out var values) && values.Count == 0
+            && !_keys.Keys.Any(x => x.StartsWith(k + "\\", StringComparison.OrdinalIgnoreCase)))
+        {
+            _keys.Remove(k);
+        }
+    }
+
+    public IReadOnlyList<string> GetSubKeyNames(RegHive hive, string keyPath)
+    {
+        var prefix = K(hive, keyPath) + "\\";
+        return _keys.Keys
+            .Where(x => x.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x[prefix.Length..].Split('\\')[0])
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public IReadOnlyList<string> GetValueNames(RegHive hive, string keyPath) =>
+        _keys.TryGetValue(K(hive, keyPath), out var values) ? values.Keys.ToList() : Array.Empty<string>();
+
+    /// <summary>Write performed by a Windows system component (Group Policy service): ignores app-level denials.</summary>
+    public void SystemSet(RegHive hive, string keyPath, string valueName, RegValue value)
+    {
+        SeedKey(hive, keyPath);
+        _keys[K(hive, keyPath)][valueName] = value;
+    }
+
+    /// <summary>Delete by a system component; removes the key when it becomes empty (Registry CSE cleanup).</summary>
+    public void SystemDelete(RegHive hive, string keyPath, string valueName)
+    {
+        var k = K(hive, keyPath);
+        if (_keys.TryGetValue(k, out var values))
+        {
+            values.Remove(valueName);
+            if (values.Count == 0 && !_keys.Keys.Any(x => x.StartsWith(k + "\\", StringComparison.OrdinalIgnoreCase)))
+            {
+                _keys.Remove(k);
+            }
+        }
+    }
+
+    /// <summary>Canonical text dump for "state equals initial state" assertions.</summary>
+    public string Dump()
+    {
+        var sb = new StringBuilder();
+        foreach (var key in _keys.Keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase))
+        {
+            sb.Append('[').Append(key.ToUpperInvariant()).AppendLine("]");
+            foreach (var (name, value) in _keys[key].OrderBy(v => v.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                var data = value.Data switch
+                {
+                    string[] arr => string.Join("|", arr),
+                    byte[] bytes => Convert.ToBase64String(bytes),
+                    _ => Convert.ToString(value.Data, System.Globalization.CultureInfo.InvariantCulture),
+                };
+                sb.Append("  ").Append(name).Append('=').Append(value.Kind).Append(':').AppendLine(data);
+            }
+        }
+
+        return sb.ToString();
+    }
+}
+
+public sealed class FakePower : IPowerService
+{
+    public Dictionary<Guid, string> Schemes { get; } = new()
+    {
+        [PowerGuids.Balanced] = "Balanced",
+        [PowerGuids.HighPerformance] = "High performance",
+    };
+
+    /// <summary>Hidden templates that can be duplicated but are not listed (Ultimate).</summary>
+    public HashSet<Guid> HiddenTemplates { get; } = new() { PowerGuids.UltimatePerformance };
+
+    public Dictionary<(Guid, Guid, Guid), uint> AcValues { get; } = new();
+
+    public uint DefaultAcValue { get; set; } = 1;
+
+    public Guid Active { get; set; } = PowerGuids.Balanced;
+
+    public bool ModernStandby { get; set; }
+
+    public Guid? ActiveOverlay { get; set; } = PowerGuids.OverlayBalanced;
+
+    public int Mutations { get; private set; }
+
+    public Guid? GetActiveScheme() => Active;
+
+    public Guid? GetActiveOverlayScheme() => ModernStandby ? ActiveOverlay : null;
+
+    public bool SetActiveOverlayScheme(Guid overlayScheme)
+    {
+        Mutations++;
+        if (!ModernStandby)
+        {
+            return false;
+        }
+
+        ActiveOverlay = overlayScheme;
+        return true;
+    }
+
+    public bool IsModernStandbySupported() => ModernStandby;
+
+    public IReadOnlyList<PowerSchemeInfo> ListSchemes() => Schemes.Select(s => new PowerSchemeInfo(s.Key, s.Value)).ToList();
+
+    public bool SetActiveScheme(Guid scheme)
+    {
+        Mutations++;
+        if (!Schemes.ContainsKey(scheme))
+        {
+            return false;
+        }
+
+        Active = scheme;
+        return true;
+    }
+
+    public Guid? DuplicateScheme(Guid source)
+    {
+        Mutations++;
+        if (!Schemes.ContainsKey(source) && !HiddenTemplates.Contains(source))
+        {
+            return null;
+        }
+
+        var id = Guid.NewGuid();
+        Schemes[id] = source == PowerGuids.UltimatePerformance ? "Ultimate Performance" : "Copy";
+        return id;
+    }
+
+    public bool RenameScheme(Guid scheme, string name)
+    {
+        Mutations++;
+        Schemes[scheme] = name;
+        return true;
+    }
+
+    public bool DeleteScheme(Guid scheme)
+    {
+        Mutations++;
+        AcValues.Keys.Where(k => k.Item1 == scheme).ToList().ForEach(k => AcValues.Remove(k));
+        return Schemes.Remove(scheme);
+    }
+
+    public uint? ReadAcValueIndex(Guid scheme, Guid subgroup, Guid setting) =>
+        !Schemes.ContainsKey(scheme) ? null : AcValues.TryGetValue((scheme, subgroup, setting), out var v) ? v : DefaultAcValue;
+
+    public bool WriteAcValueIndex(Guid scheme, Guid subgroup, Guid setting, uint value)
+    {
+        Mutations++;
+        AcValues[(scheme, subgroup, setting)] = value;
+        return true;
+    }
+
+    public string Dump() =>
+        $"active={Active};overlay={(ModernStandby ? ActiveOverlay?.ToString() : "none")};" + string.Join(";", Schemes.OrderBy(s => s.Key).Select(s => $"{s.Key}={s.Value}"))
+        + ";" + string.Join(";", AcValues.Where(a => a.Value != DefaultAcValue).OrderBy(a => a.Key.ToString()).Select(a => $"{a.Key}={a.Value}"));
+}
+
+public sealed class FakeNetwork : INetworkService
+{
+    private readonly FakeRegistry _registry;
+    private readonly Dictionary<int, string> _indexToAdapter = new();
+
+    public FakeNetwork(FakeRegistry registry) => _registry = registry;
+
+    public string? AutoTuning { get; set; } = "normal";
+
+    public bool? Rss { get; set; } = true;
+
+    public int Mutations { get; private set; }
+
+    public int DnsFlushes { get; private set; }
+
+    public void MapAdapter(int index, string adapterId) => _indexToAdapter[index] = adapterId;
+
+    public string? GetTcpAutoTuningLevel() => AutoTuning;
+
+    public bool SetTcpAutoTuningLevel(string level)
+    {
+        Mutations++;
+        AutoTuning = level;
+        return true;
+    }
+
+    public bool? GetRssEnabled() => Rss;
+
+    public bool SetRssEnabled(bool enabled)
+    {
+        Mutations++;
+        Rss = enabled;
+        return true;
+    }
+
+    public bool SetDnsStatic(int interfaceIndex, IReadOnlyList<string> servers) => WriteDns(interfaceIndex, string.Join(",", servers));
+
+    public bool SetDnsDhcp(int interfaceIndex) => WriteDns(interfaceIndex, string.Empty);
+
+    private bool WriteDns(int index, string value)
+    {
+        Mutations++;
+        if (!_indexToAdapter.TryGetValue(index, out var adapter))
+        {
+            return false;
+        }
+
+        _registry.SetValue(RegHive.LocalMachine, $@"{RegistryPaths.TcpipInterfaces}\{adapter}", RegistryPaths.NameServer, RegValue.Text(value));
+        return true;
+    }
+
+    public bool FlushDnsCache()
+    {
+        Mutations++;
+        DnsFlushes++;
+        return true;
+    }
+
+    public bool FlushArpCache(int interfaceIndex)
+    {
+        Mutations++;
+        return true;
+    }
+
+    public int? ResolveInterfaceIndex(string adapterId) =>
+        _indexToAdapter.Where(p => string.Equals(p.Value, adapterId, StringComparison.OrdinalIgnoreCase)).Select(p => (int?)p.Key).FirstOrDefault();
+}
+
+public sealed class FakeNative : INativeSystem
+{
+    public MemoryStatus Memory { get; set; } = new(16384, 9000, 6000, 1500);
+
+    public int Purges { get; private set; }
+
+    public int TimerCalls { get; private set; }
+
+    public bool TimerHeld { get; private set; }
+
+    public PowerSource CurrentPowerSource { get; set; } = PowerSource.Ac;
+
+    public int VisualEffectsCalls { get; private set; }
+
+    public bool? LastAnimationsDisabled { get; private set; }
+
+    public int BroadcastCalls { get; private set; }
+
+    public SystemLoadInfo? LoadInfo { get; set; } = new(40, 2, 1024, new[] { "chrome", "Spotify" });
+
+    public MemoryStatus GetMemoryStatus() => Memory;
+
+    public PowerSource GetCurrentPowerSource() => CurrentPowerSource;
+
+    public bool ApplyVisualEffects(bool disableAnimations, bool keepFontSmoothing = true)
+    {
+        VisualEffectsCalls++;
+        LastAnimationsDisabled = disableAnimations;
+        return true;
+    }
+
+    public bool BroadcastSettingChange(string area = "ImmersiveColorSet")
+    {
+        BroadcastCalls++;
+        return true;
+    }
+
+    public SystemLoadInfo? GetSystemLoad() => LoadInfo;
+
+    /// <summary>Scripted CPU clock readings (cycled); null list = counter unavailable.</summary>
+    public List<CpuClockReading>? CpuReadings { get; set; } = new() { new CpuClockReading(2900, 3200, 90.6) };
+
+    public int CpuSamples { get; private set; }
+
+    public CpuClockReading? SampleCpuClock()
+    {
+        if (CpuReadings is null || CpuReadings.Count == 0)
+        {
+            return null;
+        }
+
+        Thread.Sleep(5);
+        return CpuReadings[CpuSamples++ % CpuReadings.Count];
+    }
+
+    public GpuTelemetry? Gpu { get; set; } = new(52, 1395, 18.5);
+
+    public int GpuQueries { get; private set; }
+
+    public GpuTelemetry? QueryNvidiaGpu()
+    {
+        GpuQueries++;
+        return Gpu;
+    }
+
+    public bool PurgeStandbyList(out string error)
+    {
+        error = string.Empty;
+        Purges++;
+        Memory = Memory with { FreeMb = Memory.FreeMb + Memory.StandbyMb, StandbyMb = 0 };
+        return true;
+    }
+
+    public TimerResolutionInfo? QueryTimerResolution() => new(15.625, 0.5, TimerHeld ? 0.5 : 15.625);
+
+    public bool SetTimerResolution(uint desired100ns, bool enable, out uint current100ns)
+    {
+        TimerCalls++;
+        TimerHeld = enable;
+        current100ns = enable ? desired100ns : 156250;
+        return true;
+    }
+}
+
+public sealed class FakeNvApi : INvApiService
+{
+    public bool IsAvailable { get; set; } = true;
+
+    public Dictionary<uint, uint> BaseSettings { get; } = new();
+
+    public int Mutations { get; private set; }
+
+    public uint? GetBaseProfileDword(uint settingId) =>
+        IsAvailable && BaseSettings.TryGetValue(settingId, out var v) ? v : null;
+
+    public bool SetBaseProfileDword(uint settingId, uint value)
+    {
+        if (!IsAvailable)
+        {
+            return false;
+        }
+
+        Mutations++;
+        BaseSettings[settingId] = value;
+        return true;
+    }
+
+    public bool RestoreBaseProfileDefault(uint settingId)
+    {
+        if (!IsAvailable)
+        {
+            return false;
+        }
+
+        Mutations++;
+        BaseSettings.Remove(settingId);
+        return true;
+    }
+
+    public string Dump() =>
+        string.Join(";", BaseSettings.OrderBy(kv => kv.Key).Select(kv => $"0x{kv.Key:X8}={kv.Value}"));
+}
+
+public sealed class FakeProcessBoost : IProcessBoostService
+{
+    public ForegroundProcessInfo? Foreground { get; set; }
+
+    public List<ProcessSnapshot> Running { get; } = new();
+
+    public Dictionary<int, uint> Priorities { get; } = new();
+
+    public Dictionary<int, bool?> EcoQos { get; } = new();
+
+    public ForegroundProcessInfo? GetForegroundProcess() => Foreground;
+
+    public IReadOnlyList<ProcessSnapshot> ListRunningProcesses() => Running;
+
+    public uint? GetPriorityClass(int processId) =>
+        Priorities.TryGetValue(processId, out var p) ? p : GameOptimizer.Core.Engine.ProcessBoostRules.NormalPriorityClass;
+
+    public bool SetPriorityClass(int processId, uint priorityClass)
+    {
+        Priorities[processId] = priorityClass;
+        return true;
+    }
+
+    public bool SetEcoQos(int processId, bool? enabled)
+    {
+        EcoQos[processId] = enabled;
+        return true;
+    }
+}
+
+public sealed class FakeRestorePoint : IRestorePointService
+{
+    public int Calls { get; private set; }
+
+    public (bool Success, string Message) Create(string description)
+    {
+        Calls++;
+        return (true, "fake restore point");
+    }
+}
+
+/// <summary>Throws on every call: used to prove fault isolation.</summary>
+public sealed class ExplodingTweak : GameOptimizer.Core.Engine.TweakBase
+{
+    public ExplodingTweak()
+        : base("test.explode", TweakCategory.System, RiskLevel.Safe, PresetLevel.Balanced, false)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
+
+    public override TweakState GetCurrentState(TweakContext context) => throw new InvalidOperationException("boom");
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context) => NewSnapshot();
+
+    public override TweakResult Apply(TweakContext context, bool dryRun) => throw new InvalidOperationException("boom");
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot) => Reverted();
+
+    public override bool Verify(TweakContext context) => false;
+}
+
+/// <summary>Deliberately ignores dryRun: the read-only guard must still block it.</summary>
+public sealed class RogueTweak : GameOptimizer.Core.Engine.TweakBase
+{
+    public RogueTweak()
+        : base("test.rogue", TweakCategory.System, RiskLevel.Safe, PresetLevel.Balanced, false)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
+
+    public override TweakState GetCurrentState(TweakContext context) => new(false, "rogue");
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context) => NewSnapshot();
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        context.Services.Registry.SetValue(RegHive.LocalMachine, @"SOFTWARE\Rogue", "x", RegValue.DWord(1));
+        return Result(TweakOutcome.Applied, "rogue wrote");
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot) => Reverted();
+
+    public override bool Verify(TweakContext context) => true;
+}
+
+/// <summary>
+/// Local Group Policy stand-in: <see cref="SetDword"/>/<see cref="DeleteValue"/> edit the GPO store only; <see cref="Refresh"/>
+/// plays the Registry client-side extension (applies GPO values as SYSTEM, deletes values it applied before but that
+/// are no longer configured).
+/// </summary>
+public sealed class FakeMachinePolicy : IMachinePolicyService
+{
+    private readonly FakeRegistry _registry;
+    private readonly HashSet<string> _applied = new(StringComparer.OrdinalIgnoreCase);
+
+    public FakeMachinePolicy(FakeRegistry registry) => _registry = registry;
+
+    /// <summary>Default false = Windows Home (no local GPO): old behaviour, no policy calls.</summary>
+    public bool IsAvailable { get; set; }
+
+    /// <summary>False simulates gpupdate failing / the policy never landing.</summary>
+    public bool RefreshApplies { get; set; } = true;
+
+    public Dictionary<string, uint> Gpo { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public int Saves { get; private set; }
+
+    public int Refreshes { get; private set; }
+
+    private static string Key(string subKey, string name) => subKey + "\\" + name;
+
+    public void SetDword(string policySubKey, string valueName, uint value)
+    {
+        if (!IsAvailable)
+        {
+            throw new InvalidOperationException("no GPO");
+        }
+
+        Saves++;
+        Gpo[Key(policySubKey, valueName)] = value;
+    }
+
+    public void DeleteValue(string policySubKey, string valueName)
+    {
+        if (!IsAvailable)
+        {
+            throw new InvalidOperationException("no GPO");
+        }
+
+        Saves++;
+        Gpo.Remove(Key(policySubKey, valueName));
+    }
+
+    public bool Refresh(TimeSpan timeout)
+    {
+        Refreshes++;
+        if (!RefreshApplies)
+        {
+            return false;
+        }
+
+        foreach (var stale in _applied.Where(k => !Gpo.ContainsKey(k)).ToList())
+        {
+            var cut = stale.LastIndexOf('\\');
+            _registry.SystemDelete(RegHive.LocalMachine, stale[..cut], stale[(cut + 1)..]);
+            _applied.Remove(stale);
+        }
+
+        foreach (var (k, v) in Gpo)
+        {
+            var cut = k.LastIndexOf('\\');
+            _registry.SystemSet(RegHive.LocalMachine, k[..cut], k[(cut + 1)..], RegValue.DWord(v));
+            _applied.Add(k);
+        }
+
+        return true;
+    }
+}

@@ -1,0 +1,1278 @@
+using System.Globalization;
+using GameOptimizer.Core.Constants;
+using GameOptimizer.Core.Contracts;
+using GameOptimizer.Core.Engine;
+using GameOptimizer.Core.Models;
+using GameOptimizer.Hardware;
+
+namespace GameOptimizer.Tweaks.Gpu;
+
+public sealed class GameDvrTweak : RegistryTweakBase
+{
+    public const string TweakId = "gpu.gamedvr";
+
+    public GameDvrTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.Balanced, requiresReboot: false)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
+
+    protected override IReadOnlyList<RegistryTarget> GetTargets(TweakContext context) => new[]
+    {
+        // Keep Xbox Game Bar package intact (required by AMD Dual-CCD X3D V-Cache parking);
+        // disable only background GameDVR capture & policy.
+        new RegistryTarget(RegHive.CurrentUser, RegistryPaths.GameConfigStore, RegistryPaths.GameDvrEnabled, RegValue.DWord(0)),
+        new RegistryTarget(RegHive.CurrentUser, RegistryPaths.GameDvrUser, RegistryPaths.AppCaptureEnabled, RegValue.DWord(0)),
+        new RegistryTarget(RegHive.CurrentUser, RegistryPaths.GameDvrUser, RegistryPaths.HistoricalCaptureEnabled, RegValue.DWord(0)),
+        // Machine policy is a best-effort extra: Windows 11 may ACL-lock HKLM\SOFTWARE\Policies.
+        new RegistryTarget(RegHive.LocalMachine, RegistryPaths.GameDvrPolicy, RegistryPaths.AllowGameDvr, RegValue.DWord(0), BestEffort: true),
+    };
+}
+
+/// <summary>
+/// Enables HAGS (HwSchMode = 2). Demoted to CustomOnly: ~0% raw FPS gain and uses ~0.5–1 GB VRAM;
+/// primarily needed only for NVIDIA DLSS 3/4 Frame Generation on RTX 40/50 (>= 12 GB VRAM).
+/// </summary>
+public sealed class HagsTweak : RegistryTweakBase
+{
+    public const string TweakId = "gpu.hags";
+
+    public HagsTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Moderate, PresetLevel.CustomOnly, requiresReboot: true)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile)
+    {
+        if (profile.Os.Build is > 0 and < 19041)
+        {
+            return No("HAGS cần Windows 10 2004 (build 19041) trở lên.");
+        }
+
+        var gpu = profile.Gpus.FirstOrDefault(g => !g.IsIntegrated && HardwareRules.SupportsHags(g));
+        return gpu is not null
+            ? Ok()
+            : No("GPU không nằm trong danh sách hỗ trợ HAGS ổn định (NVIDIA RTX / GTX 16xx; AMD RX 7000/9000; Intel Arc) — giữ nguyên.");
+    }
+
+    protected override IReadOnlyList<RegistryTarget> GetTargets(TweakContext context) => new[]
+    {
+        new RegistryTarget(RegHive.LocalMachine, RegistryPaths.GraphicsDrivers, RegistryPaths.HwSchMode, RegValue.DWord(2)),
+    };
+}
+
+/// <summary>
+/// Explicitly disables HAGS (HwSchMode = 1) to recover ~0.5–1 GB VRAM and prevent 1% Low FPS drops
+/// or OBS/VR capture lag on <= 8 GB VRAM GPUs and non-DLSS-FG / legacy AMD GPUs.
+/// Auto-included in Competitive ONLY when !SupportsDlssFrameGen && HagsRiskLowVram.
+/// </summary>
+public sealed class HagsOffTweak : RegistryTweakBase
+{
+    public const string TweakId = "gpu.hags.off";
+
+    public HagsOffTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.Competitive, requiresReboot: true)
+    {
+    }
+
+    public override PresetLevel GetMinPreset(HardwareProfile profile) =>
+        profile.PrimaryGpu is { IsIntegrated: false } gpu
+        && !HardwareRules.SupportsDlssFrameGen(gpu)
+        && HardwareRules.HagsRiskLowVram(profile)
+            ? PresetLevel.Competitive
+            : PresetLevel.CustomOnly;
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile)
+    {
+        if (profile.Os.Build is > 0 and < 19041)
+        {
+            return No("Hệ điều hành không có tính năng HAGS.");
+        }
+
+        if (profile.PrimaryGpu is not { IsIntegrated: false } gpu)
+        {
+            return No("Không phát hiện GPU rời sử dụng HAGS.");
+        }
+
+        // Note: HAGS already being OFF (e.g. after the reboot that applied this tweak) is NOT a reason to
+        // report "unsupported" — the tweak is then simply already optimal, so the preset counter stays stable.
+        var isLegacyAmd = gpu.Vendor == GpuVendor.Amd && !HardwareRules.SupportsHags(gpu);
+        if (!HardwareRules.HagsRiskLowVram(profile) && HardwareRules.SupportsDlssFrameGen(gpu) && !isLegacyAmd)
+        {
+            return No("GPU RTX 40/50 có >8 GB VRAM (hỗ trợ DLSS Frame Gen) — không tự đề xuất tắt HAGS.");
+        }
+
+        return Ok();
+    }
+
+    protected override IReadOnlyList<RegistryTarget> GetTargets(TweakContext context) => new[]
+    {
+        new RegistryTarget(RegHive.LocalMachine, RegistryPaths.GraphicsDrivers, RegistryPaths.HwSchMode, RegValue.DWord(1)),
+    };
+}
+
+/// <summary>
+/// Windows 11 Optimizations for Windowed Games: merges SwapEffectUpgradeEnable=1; into
+/// DirectXUserGlobalSettings while preserving all other semicolon-delimited flags.
+/// </summary>
+public sealed class WindowedOptimizationsTweak : TweakBase
+{
+    public const string TweakId = "gpu.windowedopt";
+
+    public WindowedOptimizationsTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.Balanced, requiresReboot: false)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) =>
+        profile.Os.Build >= 22621
+            ? Ok()
+            : No("Tối ưu Game Cửa sổ (Flip Model) yêu cầu Windows 11 22H2 (build 22621) trở lên.");
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var raw = context.Services.Registry.GetValue(
+            RegHive.CurrentUser,
+            RegistryPaths.DirectXUserGpuPreferences,
+            RegistryPaths.DirectXUserGlobalSettings)?.AsText;
+
+        var enabled = DirectXSettingsHelper.HasFlag(raw, RegistryPaths.SwapEffectUpgradeKey, "1");
+        return new TweakState(enabled, enabled ? "Đã bật (SwapEffectUpgradeEnable=1)" : "Chưa bật");
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        snapshot.Registry.Add(RegistrySnapshotHelper.Capture(
+            context.Services.Registry,
+            RegHive.CurrentUser,
+            RegistryPaths.DirectXUserGpuPreferences,
+            RegistryPaths.DirectXUserGlobalSettings));
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var registry = context.Services.Registry;
+        var current = registry.GetValue(
+            RegHive.CurrentUser,
+            RegistryPaths.DirectXUserGpuPreferences,
+            RegistryPaths.DirectXUserGlobalSettings)?.AsText;
+
+        if (DirectXSettingsHelper.HasFlag(current, RegistryPaths.SwapEffectUpgradeKey, "1"))
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "Tối ưu Game Cửa sổ đã được bật sẵn.");
+        }
+
+        var merged = DirectXSettingsHelper.MergeFlag(current, RegistryPaths.SwapEffectUpgradeKey, "1");
+        var change = new PlannedChange(
+            $@"HKCU\{RegistryPaths.DirectXUserGpuPreferences}\{RegistryPaths.DirectXUserGlobalSettings}",
+            current is null ? "(chưa có)" : $"\"{current}\"",
+            $"\"{merged}\"");
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, "Sẽ bật Tối ưu Game Cửa sổ (Flip Model).", change);
+        }
+
+        registry.SetValue(
+            RegHive.CurrentUser,
+            RegistryPaths.DirectXUserGpuPreferences,
+            RegistryPaths.DirectXUserGlobalSettings,
+            RegValue.Text(merged));
+        return Result(TweakOutcome.Applied, "Đã bật Tối ưu Game Cửa sổ (Win11 Flip Model).", change);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        for (var i = snapshot.Registry.Count - 1; i >= 0; i--)
+        {
+            RegistrySnapshotHelper.Restore(context.Services.Registry, snapshot.Registry[i]);
+        }
+
+        return Reverted();
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+}
+
+/// <summary>
+/// Expands GPU Shader Cache to eliminate repeated DX12/Vulkan/UE5 shader compilation stutters:
+/// - NVIDIA: NVAPI DRS Base Profile (ShaderDiskCache = 1, MaxSize = 10 GB or Unlimited when >= 30 GB free)
+/// - AMD: DisplayAdapterClass\000x\UMD\ShaderCache = REG_BINARY 32 00 (Always On; requires reboot)
+/// Requires >= 15 GB free disk space on the system drive.
+/// </summary>
+public sealed class GpuShaderCacheTweak : TweakBase
+{
+    public const string TweakId = "gpu.shadercache";
+    public const double MinFreeDiskGb = 15.0;
+    public const double UnlimitedFreeDiskGb = 30.0;
+
+    internal static readonly byte[] AmdShaderCacheAlwaysOn = { 0x32, 0x00 };
+
+    internal static Func<double?> FreeDiskGbProbe = ReadSystemDriveFreeGb;
+
+    public GpuShaderCacheTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.Balanced, requiresReboot: false)
+    {
+    }
+
+    public override PresetLevel GetMinPreset(HardwareProfile profile) => profile.PrimaryGpu switch
+    {
+        { IsIntegrated: false, Vendor: GpuVendor.Nvidia } => PresetLevel.Balanced,
+        { IsIntegrated: false, Vendor: GpuVendor.Amd } => PresetLevel.Competitive,
+        _ => PresetLevel.CustomOnly,
+    };
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile)
+    {
+        if (profile.PrimaryGpu is { IsIntegrated: false, Vendor: GpuVendor.Nvidia or GpuVendor.Amd })
+        {
+            return Ok();
+        }
+
+        return No("Chỉ hỗ trợ GPU rời NVIDIA (NVAPI) hoặc AMD Radeon.");
+    }
+
+    internal static uint DesiredNvidiaCacheSize(TweakOptions options, double? freeGb)
+    {
+        var configured = options.NvidiaShaderCacheMb;
+        if (configured == NvApiConstants.ShaderCacheUnlimited)
+        {
+            return freeGb is null or >= UnlimitedFreeDiskGb
+                ? NvApiConstants.ShaderCacheUnlimited
+                : NvApiConstants.ShaderCache10Gb;
+        }
+
+        if (configured == NvApiConstants.ShaderCache10Gb && freeGb is >= UnlimitedFreeDiskGb)
+        {
+            return NvApiConstants.ShaderCacheUnlimited;
+        }
+
+        return configured > 0 ? configured : NvApiConstants.ShaderCache10Gb;
+    }
+
+    /// <summary>
+    /// A cache of at least 10 GB (or Unlimited) is the goal. The exact target (10 GB vs Unlimited) depends on free
+    /// disk space at apply time, which fluctuates after reboots — so state/verify accept any size &gt;= 10 GB.
+    /// </summary>
+    /// <summary>≥10 GB is acceptable; Unlimited (0xFFFFFFFF) is the largest uint, so it is included.</summary>
+    internal static bool IsAcceptableNvidiaCacheSize(uint? size) => size >= NvApiConstants.ShaderCache10Gb;
+
+    private static string FormatNvidiaSize(uint? value) => value switch
+    {
+        null => "(mặc định driver)",
+        NvApiConstants.ShaderCacheDriverDefault => "Mặc định driver (0)",
+        NvApiConstants.ShaderCacheUnlimited => "Unlimited (0xFFFFFFFF)",
+        _ => $"{value.Value} MB",
+    };
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var gpu = context.Profile.PrimaryGpu;
+        if (gpu is { IsIntegrated: false, Vendor: GpuVendor.Nvidia })
+        {
+            var nv = context.Services.NvApi;
+            if (!nv.IsAvailable)
+            {
+                return new TweakState(false, "NVAPI không khả dụng (không có driver NVIDIA)");
+            }
+
+            var enabled = nv.GetBaseProfileDword(NvApiConstants.ShaderDiskCacheId);
+            var size = nv.GetBaseProfileDword(NvApiConstants.ShaderDiskCacheMaxSizeId);
+            var ok = enabled == 1u && IsAcceptableNvidiaCacheSize(size);
+            return new TweakState(ok, $"NVIDIA Shader Cache: {(enabled == 1u ? "Bật" : enabled?.ToString(CultureInfo.InvariantCulture) ?? "mặc định")} · {FormatNvidiaSize(size)}");
+        }
+
+        if (gpu is { IsIntegrated: false, Vendor: GpuVendor.Amd })
+        {
+            var umdKeys = FindAmdUmdKeys(context.Services.Registry, context.Profile);
+            if (umdKeys.Count == 0)
+            {
+                return new TweakState(false, "Không tìm thấy khóa UMD của driver AMD");
+            }
+
+            var desired = RegValue.Binary(AmdShaderCacheAlwaysOn);
+            var allOk = umdKeys.All(k => RegistryValueComparer.AreEqual(
+                context.Services.Registry.GetValue(RegHive.LocalMachine, k, RegistryPaths.AmdShaderCache),
+                desired));
+            return new TweakState(allOk, allOk ? "AMD Shader Cache: Always On (32 00)" : "AMD Shader Cache: chưa ở chế độ Always On");
+        }
+
+        return new TweakState(false, "Không hỗ trợ GPU hiện tại");
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        var gpu = context.Profile.PrimaryGpu;
+        if (gpu is { IsIntegrated: false, Vendor: GpuVendor.Nvidia })
+        {
+            var nv = context.Services.NvApi;
+            if (!nv.IsAvailable)
+            {
+                return snapshot;
+            }
+
+            snapshot.Data["Vendor"] = "Nvidia";
+            var enabled = nv.GetBaseProfileDword(NvApiConstants.ShaderDiskCacheId);
+            if (enabled is not null)
+            {
+                snapshot.Data["NvCacheEnabled"] = enabled.Value.ToString(CultureInfo.InvariantCulture);
+            }
+
+            var size = nv.GetBaseProfileDword(NvApiConstants.ShaderDiskCacheMaxSizeId);
+            if (size is not null)
+            {
+                snapshot.Data["NvCacheMaxSize"] = size.Value.ToString(CultureInfo.InvariantCulture);
+            }
+
+            return snapshot;
+        }
+
+        if (gpu is { IsIntegrated: false, Vendor: GpuVendor.Amd })
+        {
+            snapshot.Data["Vendor"] = "Amd";
+            foreach (var umdKey in FindAmdUmdKeys(context.Services.Registry, context.Profile))
+            {
+                snapshot.Registry.Add(RegistrySnapshotHelper.Capture(
+                    context.Services.Registry,
+                    RegHive.LocalMachine,
+                    umdKey,
+                    RegistryPaths.AmdShaderCache));
+            }
+        }
+
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var freeGb = FreeDiskGbProbe();
+        if (freeGb is < MinFreeDiskGb)
+        {
+            return Result(TweakOutcome.Skipped, $"Ổ đĩa hệ thống chỉ còn {freeGb.Value:0.#} GB trống (cần tối thiểu {MinFreeDiskGb:0} GB) — bỏ qua mở rộng Shader Cache.");
+        }
+
+        var gpu = context.Profile.PrimaryGpu;
+        if (gpu is { IsIntegrated: false, Vendor: GpuVendor.Nvidia })
+        {
+            return ApplyNvidia(context, dryRun, freeGb);
+        }
+
+        if (gpu is { IsIntegrated: false, Vendor: GpuVendor.Amd })
+        {
+            return ApplyAmd(context, dryRun);
+        }
+
+        return Result(TweakOutcome.Skipped, "GPU không thuộc NVIDIA hoặc AMD.");
+    }
+
+    private TweakResult ApplyNvidia(TweakContext context, bool dryRun, double? freeGb)
+    {
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return Result(TweakOutcome.Skipped, "NVAPI không khả dụng — bỏ qua mở rộng Shader Cache NVIDIA.");
+        }
+
+        var desiredSize = DesiredNvidiaCacheSize(context.Options, freeGb);
+        var curEnabled = nv.GetBaseProfileDword(NvApiConstants.ShaderDiskCacheId);
+        var curSize = nv.GetBaseProfileDword(NvApiConstants.ShaderDiskCacheMaxSizeId);
+
+        var changes = new List<PlannedChange>();
+        var needEnabled = curEnabled != 1u;
+        var needSize = !IsAcceptableNvidiaCacheSize(curSize);
+
+        if (needEnabled)
+        {
+            changes.Add(new PlannedChange("NVAPI › Shader Disk Cache", curEnabled?.ToString(CultureInfo.InvariantCulture) ?? "(mặc định)", "1 (Bật)"));
+        }
+
+        if (needSize)
+        {
+            changes.Add(new PlannedChange("NVAPI › Shader Cache Max Size", FormatNvidiaSize(curSize), FormatNvidiaSize(desiredSize)));
+        }
+
+        if (changes.Count == 0)
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "NVIDIA Shader Cache đã ở mức tối ưu.");
+        }
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, "Sẽ mở rộng NVIDIA Shader Cache qua NVAPI.", changes);
+        }
+
+        var ok = true;
+        if (needEnabled)
+        {
+            ok &= nv.SetBaseProfileDword(NvApiConstants.ShaderDiskCacheId, 1u);
+        }
+
+        if (needSize)
+        {
+            ok &= nv.SetBaseProfileDword(NvApiConstants.ShaderDiskCacheMaxSizeId, desiredSize);
+        }
+
+        return ok
+            ? new TweakResult(Id, TweakOutcome.Applied, "Đã mở rộng NVIDIA Shader Cache.", changes, rebootRequired: false)
+            : Result(TweakOutcome.Failed, "NVAPI không ghi được thiết lập Shader Cache.", changes);
+    }
+
+    private TweakResult ApplyAmd(TweakContext context, bool dryRun)
+    {
+        var registry = context.Services.Registry;
+        var umdKeys = FindAmdUmdKeys(registry, context.Profile);
+        if (umdKeys.Count == 0)
+        {
+            return Result(TweakOutcome.Skipped, "Không tìm thấy khóa UMD của driver AMD.");
+        }
+
+        var desired = RegValue.Binary(AmdShaderCacheAlwaysOn);
+        var pending = new List<string>();
+        var changes = new List<PlannedChange>();
+
+        foreach (var umdKey in umdKeys)
+        {
+            var current = registry.GetValue(RegHive.LocalMachine, umdKey, RegistryPaths.AmdShaderCache);
+            if (RegistryValueComparer.AreEqual(current, desired))
+            {
+                continue;
+            }
+
+            pending.Add(umdKey);
+            changes.Add(new PlannedChange(
+                $@"HKLM\{umdKey}\{RegistryPaths.AmdShaderCache}",
+                FormatBytes(current?.AsBytes),
+                "32 00 (Always On)"));
+        }
+
+        if (pending.Count == 0)
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "AMD Shader Cache đã ở chế độ Always On.");
+        }
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, "Sẽ đặt AMD Shader Cache sang Always On.", changes);
+        }
+
+        foreach (var umdKey in pending)
+        {
+            registry.SetValue(RegHive.LocalMachine, umdKey, RegistryPaths.AmdShaderCache, desired);
+        }
+
+        return new TweakResult(Id, TweakOutcome.Applied, "Đã đặt AMD Shader Cache sang Always On (cần khởi động lại).", changes, rebootRequired: true);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        if (snapshot.Data.TryGetValue("Vendor", out var vendor) && string.Equals(vendor, "Nvidia", StringComparison.OrdinalIgnoreCase))
+        {
+            var nv = context.Services.NvApi;
+            if (!nv.IsAvailable)
+            {
+                return Result(TweakOutcome.Failed, "NVAPI không khả dụng để khôi phục Shader Cache NVIDIA.");
+            }
+
+            var ok = true;
+            if (snapshot.Data.TryGetValue("NvCacheEnabled", out var enTxt) && uint.TryParse(enTxt, NumberStyles.Integer, CultureInfo.InvariantCulture, out var enVal))
+            {
+                ok &= nv.SetBaseProfileDword(NvApiConstants.ShaderDiskCacheId, enVal);
+            }
+            else
+            {
+                ok &= nv.RestoreBaseProfileDefault(NvApiConstants.ShaderDiskCacheId);
+            }
+
+            if (snapshot.Data.TryGetValue("NvCacheMaxSize", out var szTxt) && uint.TryParse(szTxt, NumberStyles.Integer, CultureInfo.InvariantCulture, out var szVal))
+            {
+                ok &= nv.SetBaseProfileDword(NvApiConstants.ShaderDiskCacheMaxSizeId, szVal);
+            }
+            else
+            {
+                ok &= nv.RestoreBaseProfileDefault(NvApiConstants.ShaderDiskCacheMaxSizeId);
+            }
+
+            return ok ? Reverted("Đã khôi phục NVIDIA Shader Cache.") : Result(TweakOutcome.Failed, "Không khôi phục được NVIDIA Shader Cache.");
+        }
+
+        for (var i = snapshot.Registry.Count - 1; i >= 0; i--)
+        {
+            RegistrySnapshotHelper.Restore(context.Services.Registry, snapshot.Registry[i]);
+        }
+
+        return Reverted();
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+
+    private static List<string> FindAmdUmdKeys(IRegistryAccess registry, HardwareProfile profile)
+    {
+        var result = new List<string>();
+        foreach (var adapterKey in DisplayAdapterHelper.FindAmdDiscreteSubKeys(registry, profile))
+        {
+            var umdPath = $@"{adapterKey}\{RegistryPaths.AmdUmdSubKey}";
+            if (registry.KeyExists(RegHive.LocalMachine, umdPath))
+            {
+                result.Add(umdPath);
+            }
+        }
+
+        return result;
+    }
+
+    private static string FormatBytes(byte[]? bytes) =>
+        bytes is null || bytes.Length == 0 ? "(chưa có)" : BitConverter.ToString(bytes).Replace('-', ' ');
+
+    private static double? ReadSystemDriveFreeGb()
+    {
+        try
+        {
+            var root = Path.GetPathRoot(Environment.SystemDirectory);
+            if (string.IsNullOrEmpty(root))
+            {
+                root = @"C:\";
+            }
+
+            var drive = new DriveInfo(root);
+            return drive.IsReady ? drive.AvailableFreeSpace / (1024.0 * 1024.0 * 1024.0) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}
+
+/// <summary>
+/// Sets NVIDIA Power Management Mode to Prefer Maximum Performance via NVAPI DRS (Desktop / AC only).
+/// </summary>
+public sealed class NvidiaPowerModeTweak : TweakBase
+{
+    public const string TweakId = "gpu.nvpower";
+
+    public NvidiaPowerModeTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Moderate, PresetLevel.Competitive, requiresReboot: false)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile)
+    {
+        if (profile.PrimaryGpu is not { IsIntegrated: false, Vendor: GpuVendor.Nvidia })
+        {
+            return No("Chỉ áp dụng cho GPU rời NVIDIA.");
+        }
+
+        if (profile.IsLaptop)
+        {
+            return No("Chỉ áp dụng trên máy bàn cắm điện (Desktop AC) — tránh tăng nhiệt độ và hao pin trên Laptop.");
+        }
+
+        if (profile.OnBattery)
+        {
+            return No("Đang chạy pin — giữ nguyên chế độ nguồn GPU NVIDIA.");
+        }
+
+        return Ok();
+    }
+
+    private static string DescribePState(uint? value) => value switch
+    {
+        null => "(mặc định driver)",
+        NvApiConstants.PreferredPStateAdaptive => "Adaptive (0)",
+        NvApiConstants.PreferredPStateMaxPerf => "Prefer Maximum Performance (1)",
+        NvApiConstants.PreferredPStateNormal => "Normal / Optimal Power (5)",
+        _ => value.Value.ToString(CultureInfo.InvariantCulture),
+    };
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return new TweakState(false, "NVAPI không khả dụng");
+        }
+
+        var current = nv.GetBaseProfileDword(NvApiConstants.PreferredPStateId);
+        return new TweakState(current == NvApiConstants.PreferredPStateMaxPerf, $"NVIDIA Power Mode: {DescribePState(current)}");
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return snapshot;
+        }
+
+        var current = nv.GetBaseProfileDword(NvApiConstants.PreferredPStateId);
+        if (current is not null)
+        {
+            snapshot.Data["PrevPState"] = current.Value.ToString(CultureInfo.InvariantCulture);
+        }
+
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return Result(TweakOutcome.Skipped, "NVAPI không khả dụng — bỏ qua chế độ nguồn GPU NVIDIA.");
+        }
+
+        var current = nv.GetBaseProfileDword(NvApiConstants.PreferredPStateId);
+        if (current == NvApiConstants.PreferredPStateMaxPerf)
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "NVIDIA Power Management đã ở Prefer Maximum Performance.");
+        }
+
+        var change = new PlannedChange(
+            "NVAPI › Power Management Mode",
+            DescribePState(current),
+            DescribePState(NvApiConstants.PreferredPStateMaxPerf));
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, "Sẽ đặt nguồn GPU NVIDIA sang Prefer Maximum Performance.", change);
+        }
+
+        return nv.SetBaseProfileDword(NvApiConstants.PreferredPStateId, NvApiConstants.PreferredPStateMaxPerf)
+            ? Result(TweakOutcome.Applied, "Đã đặt nguồn GPU NVIDIA sang Prefer Maximum Performance.", change)
+            : Result(TweakOutcome.Failed, "NVAPI từ chối ghi chế độ nguồn GPU.", change);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return Result(TweakOutcome.Failed, "NVAPI không khả dụng để khôi phục chế độ nguồn GPU.");
+        }
+
+        var ok = snapshot.Data.TryGetValue("PrevPState", out var text)
+            && uint.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var prev)
+            ? nv.SetBaseProfileDword(NvApiConstants.PreferredPStateId, prev)
+            : nv.RestoreBaseProfileDefault(NvApiConstants.PreferredPStateId);
+
+        return ok ? Reverted("Đã khôi phục chế độ nguồn GPU NVIDIA.") : Result(TweakOutcome.Failed, "Không khôi phục được chế độ nguồn GPU NVIDIA.");
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+}
+
+/// <summary>
+/// Disables AMD Ultra Low Power State (EnableUlps = 0, EnableUlps_NA = 0) on discrete AMD adapters
+/// (Desktop / AC only) to avoid deep downclocking hitches.
+/// </summary>
+public sealed class AmdUlpsTweak : RegistryTweakBase
+{
+    public const string TweakId = "gpu.amdulps";
+
+    public AmdUlpsTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.Competitive, requiresReboot: true)
+    {
+    }
+
+    protected override string NoTargetsMessage => "Không tìm thấy khóa driver GPU rời AMD trong Display Adapter Class.";
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile)
+    {
+        if (!profile.Gpus.Any(g => !g.IsIntegrated && g.Vendor == GpuVendor.Amd))
+        {
+            return No("Chỉ áp dụng cho GPU rời AMD Radeon.");
+        }
+
+        if (profile.IsLaptop)
+        {
+            return No("Chỉ áp dụng trên máy bàn cắm điện (Desktop AC) — giữ ULPS trên Laptop để tiết kiệm pin.");
+        }
+
+        if (profile.OnBattery)
+        {
+            return No("Đang chạy pin — giữ nguyên AMD ULPS.");
+        }
+
+        return Ok();
+    }
+
+    protected override IReadOnlyList<RegistryTarget> GetTargets(TweakContext context)
+    {
+        var targets = new List<RegistryTarget>();
+        foreach (var adapterKey in DisplayAdapterHelper.FindAmdDiscreteSubKeys(context.Services.Registry, context.Profile))
+        {
+            targets.Add(new RegistryTarget(RegHive.LocalMachine, adapterKey, RegistryPaths.AmdEnableUlps, RegValue.DWord(0), CreateKeyIfMissing: false));
+            targets.Add(new RegistryTarget(RegHive.LocalMachine, adapterKey, RegistryPaths.AmdEnableUlpsNa, RegValue.DWord(0), CreateKeyIfMissing: false));
+        }
+
+        return targets;
+    }
+}
+
+/// <summary>
+/// Assigns Windows DirectX High-Performance GPU Preference ("GpuPreference=2;") per game executable.
+/// Balanced on Dual-GPU systems (Optimus laptops / iGPU+dGPU desktops), CustomOnly otherwise.
+/// Safely skips without failing when no game executables are configured/discovered.
+/// </summary>
+public sealed class GameGpuPreferenceTweak : TweakBase
+{
+    public const string TweakId = "gpu.gamepref";
+
+    private static readonly string[] ExcludedExeKeywords =
+    {
+        "unins", "setup", "install", "redist", "vcredist", "dxsetup", "crash", "reporter",
+        "launcher", "updater", "patcher", "helper", "handler", "cefprocess", "webhelper",
+        "eac", "battleye", "beclient", "beservice", "vanguard", "overlay", "benchmark",
+        "editor", "compiler", "shader", "tool", "config", "settings", "activation",
+    };
+
+    private static readonly string[] KnownGameExeHints =
+    {
+        "VALORANT-Win64-Shipping.exe",
+        "League of Legends.exe",
+        "cs2.exe",
+        "dota2.exe",
+        "FortniteClient-Win64-Shipping.exe",
+        "r5apex.exe",
+        "r5apex_dx12.exe",
+        "TslGame.exe",
+        "GenshinImpact.exe",
+        "StarRail.exe",
+        "ZenlessZoneZero.exe",
+        "GTA5.exe",
+        "Cyberpunk2077.exe",
+        "eldenring.exe",
+        "Overwatch.exe",
+        "cod.exe",
+        "RainbowSix.exe",
+        "RainbowSix_Vulkan.exe",
+        "RustClient.exe",
+        "EscapeFromTarkov.exe",
+        "Palworld-Win64-Shipping.exe",
+        "b1-Win64-Shipping.exe",
+        "Marvel-Win64-Shipping.exe",
+        "DeltaForceClient-Win64-Shipping.exe",
+    };
+
+    public GameGpuPreferenceTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.Balanced, requiresReboot: false)
+    {
+    }
+
+    public override PresetLevel GetMinPreset(HardwareProfile profile) =>
+        HardwareRules.IsDualGpu(profile) ? PresetLevel.Balanced : PresetLevel.CustomOnly;
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) =>
+        profile.Gpus.Any(g => !g.IsIntegrated)
+            ? Ok()
+            : No("Không phát hiện GPU rời để ưu tiên cho game.");
+
+    private static IReadOnlyList<string> ResolveExecutablePaths(TweakContext context)
+    {
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var raw in context.Options.GameExecutablePaths)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            var trimmed = raw.Trim().Trim('"');
+            if (!trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (seen.Add(trimmed))
+            {
+                list.Add(trimmed);
+            }
+        }
+
+        if (list.Count == 0 && HardwareRules.IsDualGpu(context.Profile))
+        {
+            var excluded = new HashSet<string>(context.Options.ExcludedGameExecutablePaths, StringComparer.OrdinalIgnoreCase);
+            foreach (var discovered in DiscoverInstalledGames())
+            {
+                if (!excluded.Contains(discovered) && seen.Add(discovered))
+                {
+                    list.Add(discovered);
+                }
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Safely scans common Steam, Epic Games, and Riot Games install folders for known game binaries.
+    /// Never throws on missing drives or access errors.
+    /// </summary>
+    public static IReadOnlyList<string> DiscoverInstalledGames(IEnumerable<string>? extraRoots = null, int maxResults = 32)
+    {
+        var results = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var knownNames = new HashSet<string>(KnownGameExeHints, StringComparer.OrdinalIgnoreCase);
+
+        var candidateRoots = new List<string>();
+        if (extraRoots is not null)
+        {
+            candidateRoots.AddRange(extraRoots);
+        }
+        else
+        {
+            foreach (var drive in new[] { "C:", "D:", "E:", "F:" })
+            {
+                candidateRoots.Add($@"{drive}\Program Files (x86)\Steam\steamapps\common");
+                candidateRoots.Add($@"{drive}\SteamLibrary\steamapps\common");
+                candidateRoots.Add($@"{drive}\Program Files\Epic Games");
+                candidateRoots.Add($@"{drive}\Epic Games");
+                candidateRoots.Add($@"{drive}\Riot Games");
+            }
+        }
+
+        foreach (var root in candidateRoots.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (results.Count >= maxResults)
+            {
+                break;
+            }
+
+            try
+            {
+                if (!Directory.Exists(root))
+                {
+                    continue;
+                }
+
+                ScanFolder(root, depth: 0, maxDepth: 4);
+            }
+            catch
+            {
+                // Ignore inaccessible drives/folders.
+            }
+        }
+
+        return results;
+
+        void ScanFolder(string dir, int depth, int maxDepth)
+        {
+            if (depth > maxDepth || results.Count >= maxResults)
+            {
+                return;
+            }
+
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(dir, "*.exe"))
+                {
+                    var fileName = Path.GetFileName(file);
+                    if (!knownNames.Contains(fileName))
+                    {
+                        continue;
+                    }
+
+                    if (ExcludedExeKeywords.Any(k => fileName.Contains(k, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    if (seen.Add(file))
+                    {
+                        results.Add(file);
+                        if (results.Count >= maxResults)
+                        {
+                            return;
+                        }
+                    }
+                }
+
+                if (depth < maxDepth)
+                {
+                    foreach (var sub in Directory.EnumerateDirectories(dir))
+                    {
+                        var attr = File.GetAttributes(sub);
+                        if (attr.HasFlag(FileAttributes.ReparsePoint))
+                        {
+                            continue;
+                        }
+
+                        ScanFolder(sub, depth + 1, maxDepth);
+                    }
+                }
+            }
+            catch
+            {
+                // Best effort; never fail discovery on restricted subfolders.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads every executable that Windows Graphics settings already maps to "GpuPreference=2;" (High Performance)
+    /// from HKCU\Software\Microsoft\DirectX\UserGpuPreferences. Only existing .exe files are returned.
+    /// </summary>
+    public static IReadOnlyList<string> ReadRegisteredHighPerformanceGames(IRegistryAccess registry, Func<string, bool>? fileExists = null)
+    {
+        fileExists ??= File.Exists;
+        var result = new List<string>();
+        IReadOnlyList<string> names;
+        try
+        {
+            names = registry.GetValueNames(RegHive.CurrentUser, RegistryPaths.DirectXUserGpuPreferences);
+        }
+        catch (Exception ex) when (RegistryAccessErrors.IsAccessError(ex))
+        {
+            return result;
+        }
+
+        foreach (var name in names)
+        {
+            if (string.IsNullOrWhiteSpace(name) || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var raw = registry.GetValue(RegHive.CurrentUser, RegistryPaths.DirectXUserGpuPreferences, name)?.AsText;
+            if (!DirectXSettingsHelper.HasFlag(raw, "GpuPreference", "2"))
+            {
+                continue;
+            }
+
+            bool exists;
+            try
+            {
+                exists = fileExists(name);
+            }
+            catch
+            {
+                exists = false;
+            }
+
+            if (exists && !result.Contains(name, StringComparer.OrdinalIgnoreCase))
+            {
+                result.Add(name);
+            }
+        }
+
+        return result;
+    }
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var paths = ResolveExecutablePaths(context);
+        if (paths.Count == 0)
+        {
+            return new TweakState(true, "Chưa chọn file .exe game nào (thêm trong Tùy chỉnh để gán GPU rời)");
+        }
+
+        var registry = context.Services.Registry;
+        var pending = paths.Count(p => !DirectXSettingsHelper.HasFlag(
+            registry.GetValue(RegHive.CurrentUser, RegistryPaths.DirectXUserGpuPreferences, p)?.AsText,
+            "GpuPreference",
+            "2"));
+
+        return pending == 0
+            ? new TweakState(true, $"Đã ưu tiên GPU rời cho {paths.Count} game")
+            : new TweakState(false, $"{pending}/{paths.Count} game chưa đặt High Performance GPU");
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        foreach (var path in ResolveExecutablePaths(context))
+        {
+            snapshot.Registry.Add(RegistrySnapshotHelper.Capture(
+                context.Services.Registry,
+                RegHive.CurrentUser,
+                RegistryPaths.DirectXUserGpuPreferences,
+                path));
+        }
+
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var paths = ResolveExecutablePaths(context);
+        if (paths.Count == 0)
+        {
+            return Result(TweakOutcome.Skipped, "Chưa có đường dẫn game (.exe) nào được cấu hình — bỏ qua.");
+        }
+
+        var registry = context.Services.Registry;
+        var pending = new List<(string ExePath, string MergedValue)>();
+        var changes = new List<PlannedChange>();
+
+        foreach (var path in paths)
+        {
+            var current = registry.GetValue(RegHive.CurrentUser, RegistryPaths.DirectXUserGpuPreferences, path)?.AsText;
+            if (DirectXSettingsHelper.HasFlag(current, "GpuPreference", "2"))
+            {
+                continue;
+            }
+
+            var merged = DirectXSettingsHelper.MergeFlag(current, "GpuPreference", "2");
+            pending.Add((path, merged));
+            changes.Add(new PlannedChange(
+                $@"HKCU\{RegistryPaths.DirectXUserGpuPreferences}\{path}",
+                current is null ? "(chưa có)" : $"\"{current}\"",
+                $"\"{merged}\""));
+        }
+
+        if (pending.Count == 0)
+        {
+            return Result(TweakOutcome.AlreadyOptimal, $"Tất cả {paths.Count} game đã đặt High Performance GPU.");
+        }
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, $"Sẽ gán GPU rời Hiệu năng cao cho {pending.Count} game.", changes);
+        }
+
+        foreach (var (exePath, mergedValue) in pending)
+        {
+            registry.SetValue(RegHive.CurrentUser, RegistryPaths.DirectXUserGpuPreferences, exePath, RegValue.Text(mergedValue));
+        }
+
+        return Result(TweakOutcome.Applied, $"Đã gán GPU rời Hiệu năng cao cho {pending.Count} game.", changes);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        for (var i = snapshot.Registry.Count - 1; i >= 0; i--)
+        {
+            RegistrySnapshotHelper.Restore(context.Services.Registry, snapshot.Registry[i]);
+        }
+
+        return Reverted();
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+}
+
+public sealed class MpoTweak : RegistryTweakBase
+{
+    public const string TweakId = "gpu.mpo";
+
+    public MpoTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Moderate, PresetLevel.CustomOnly, requiresReboot: true)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
+
+    protected override IReadOnlyList<RegistryTarget> GetTargets(TweakContext context) => new[]
+    {
+        new RegistryTarget(RegHive.LocalMachine, RegistryPaths.Dwm, RegistryPaths.OverlayTestMode, RegValue.DWord(5)),
+    };
+}
+
+/// <summary>
+/// MSI mode only for PCI devices whose driver already provisioned the MessageSignaledInterruptProperties
+/// key (i.e. the INF declares MSI support). Never creates the key, never touches DevicePriority.
+/// </summary>
+public sealed class MsiModeTweak : RegistryTweakBase
+{
+    public const string TweakId = "gpu.msi";
+
+    public MsiModeTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Advanced, PresetLevel.CustomOnly, requiresReboot: true)
+    {
+    }
+
+    protected override string NoTargetsMessage => "Driver GPU/card mạng không khai báo hỗ trợ MSI — giữ nguyên.";
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) =>
+        DeviceIds(profile).Any() ? Ok() : No("Không tìm thấy GPU rời / card mạng PCI.");
+
+    private static IEnumerable<string> DeviceIds(HardwareProfile profile)
+    {
+        var gpu = profile.Gpus.FirstOrDefault(g => !g.IsIntegrated);
+        if (gpu is not null && IsPci(gpu.PnpDeviceId))
+        {
+            yield return gpu.PnpDeviceId;
+        }
+
+        var nic = profile.ActiveNetwork?.PnpDeviceId;
+        if (nic is not null && IsPci(nic))
+        {
+            yield return nic;
+        }
+    }
+
+    private static bool IsPci(string pnp) =>
+        pnp.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase) && !pnp.Contains("..", StringComparison.Ordinal);
+
+    protected override IReadOnlyList<RegistryTarget> GetTargets(TweakContext context)
+    {
+        var registry = context.Services.Registry;
+        var list = new List<RegistryTarget>();
+        foreach (var id in DeviceIds(context.Profile))
+        {
+            var path = $@"{RegistryPaths.EnumRoot}\{id}\{RegistryPaths.MsiPropertiesSubKey}";
+            if (registry.KeyExists(RegHive.LocalMachine, path))
+            {
+                list.Add(new RegistryTarget(RegHive.LocalMachine, path, RegistryPaths.MsiSupported, RegValue.DWord(1), CreateKeyIfMissing: false));
+            }
+        }
+
+        return list;
+    }
+}
+
+public sealed class PcieAspmTweak : PowerSettingTweakBase
+{
+    public const string TweakId = "gpu.pcieaspm";
+
+    public PcieAspmTweak()
+        : base(
+            TweakId,
+            TweakCategory.Gpu,
+            RiskLevel.Safe,
+            PresetLevel.Competitive,
+            PowerGuids.SubPciExpress,
+            PowerGuids.PciExpressAspm,
+            desired: 0,
+            label: "PCIe Link State Power Management")
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
+
+    protected override string Describe(uint? value) => value switch
+    {
+        0 => "Off",
+        1 => "Moderate",
+        2 => "Maximum savings",
+        null => "?",
+        _ => value.Value.ToString(CultureInfo.InvariantCulture),
+    };
+}
+
+internal static class DirectXSettingsHelper
+{
+    public static bool HasFlag(string? raw, string key, string expectedValue)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return false;
+        }
+
+        foreach (var token in raw.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var eq = token.IndexOf('=');
+            if (eq <= 0)
+            {
+                continue;
+            }
+
+            var k = token[..eq].Trim();
+            var v = token[(eq + 1)..].Trim();
+            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase))
+            {
+                return string.Equals(v, expectedValue, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Merges <c>key=value;</c> into a semicolon-delimited DirectX settings string while preserving
+    /// every other flag in its original order.
+    /// </summary>
+    public static string MergeFlag(string? existing, string key, string value)
+    {
+        var entries = new List<string>();
+        var replaced = false;
+
+        if (!string.IsNullOrWhiteSpace(existing))
+        {
+            foreach (var token in existing.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var eq = token.IndexOf('=');
+                if (eq > 0 && string.Equals(token[..eq].Trim(), key, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!replaced)
+                    {
+                        entries.Add($"{key}={value}");
+                        replaced = true;
+                    }
+                }
+                else
+                {
+                    entries.Add(token);
+                }
+            }
+        }
+
+        if (!replaced)
+        {
+            entries.Add($"{key}={value}");
+        }
+
+        return string.Join(";", entries) + ";";
+    }
+}
+
+internal static class DisplayAdapterHelper
+{
+    /// <summary>
+    /// Finds Control\Class\{4d36e968-...}\NNNN subkeys belonging to discrete AMD GPUs.
+    /// </summary>
+    public static IReadOnlyList<string> FindAmdDiscreteSubKeys(IRegistryAccess registry, HardwareProfile profile)
+    {
+        var discreteAmdGpus = profile.Gpus.Where(g => !g.IsIntegrated && g.Vendor == GpuVendor.Amd).ToList();
+        var result = new List<string>();
+
+        foreach (var sub in registry.GetSubKeyNames(RegHive.LocalMachine, RegistryPaths.DisplayAdapterClass))
+        {
+            if (sub.Length != 4 || !sub.All(char.IsDigit))
+            {
+                continue;
+            }
+
+            var path = $@"{RegistryPaths.DisplayAdapterClass}\{sub}";
+            var matchId = registry.GetValue(RegHive.LocalMachine, path, RegistryPaths.MatchingDeviceId)?.AsText ?? string.Empty;
+            var desc = registry.GetValue(RegHive.LocalMachine, path, RegistryPaths.DriverDesc)?.AsText ?? string.Empty;
+
+            var isAmdEntry = matchId.Contains("VEN_1002", StringComparison.OrdinalIgnoreCase)
+                || desc.Contains("Radeon", StringComparison.OrdinalIgnoreCase)
+                || desc.StartsWith("AMD", StringComparison.OrdinalIgnoreCase);
+            if (!isAmdEntry)
+            {
+                continue;
+            }
+
+            // Prefer matching a known discrete AMD GPU from the HardwareProfile so AMD iGPUs are skipped.
+            if (discreteAmdGpus.Count > 0)
+            {
+                var matchesDiscrete = discreteAmdGpus.Any(g =>
+                    (!string.IsNullOrEmpty(matchId) && g.PnpDeviceId.StartsWith(matchId, StringComparison.OrdinalIgnoreCase))
+                    || (!string.IsNullOrEmpty(desc) && string.Equals(g.Name, desc, StringComparison.OrdinalIgnoreCase)));
+
+                if (matchesDiscrete)
+                {
+                    result.Add(path);
+                    continue;
+                }
+            }
+
+            // Fallback when DriverDesc identifies a discrete Radeon model (e.g. RX 7800 XT) and isn't an iGPU.
+            if (!string.IsNullOrEmpty(desc) && !HardwareRules.IsIntegratedGpu(GpuVendor.Amd, desc))
+            {
+                result.Add(path);
+            }
+        }
+
+        return result;
+    }
+}
