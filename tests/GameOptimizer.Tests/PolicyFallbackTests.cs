@@ -318,8 +318,11 @@ public sealed class PolicyFallbackTests
         }
 
         var (status, advisory) = DiagnosticService.BuildVbsSummary(vbsRunning: true, hvciRunning: true);
-        Assert.True(status.Contains("0–10%", StringComparison.Ordinal), status);
-        Assert.False(status.Contains("15%", StringComparison.Ordinal) || advisory.Contains("20%", StringComparison.Ordinal), "old inflated numbers gone");
-        Assert.True(advisory.Contains("RESTRICTION 5", StringComparison.Ordinal), "names the real Vanguard error");
+        Assert.True(status.Contains("VBS và Memory Integrity đang chạy", StringComparison.Ordinal), status);
+        Assert.False(status.Contains('%') || advisory.Contains('%'), "security diagnostics must not estimate FPS from status flags");
+        Assert.True(advisory.Contains("Giữ cùng cấu hình bảo mật", StringComparison.Ordinal), advisory);
+
+        var hags = DiagnosticService.BuildHagsVerdict(Profiles.Desktop(gpu: Profiles.Rtx3060Ti_8Gb), hagsEnabled: false);
+        Assert.Equal("Cấu hình TẮT · 8 GB VRAM", hags);
     }
 }

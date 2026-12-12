@@ -125,7 +125,7 @@ public sealed class AutoStartTask
         try
         {
             Directory.CreateDirectory(_workDirectory);
-            xmlPath = Path.Combine(_workDirectory, "autostart-task.xml");
+            xmlPath = Path.Combine(_workDirectory, $"autostart-task-{Guid.NewGuid():N}.xml");
             // schtasks /XML expects UTF-16 (matches the declaration in the document).
             File.WriteAllText(xmlPath, BuildXml(exePath, userId), Encoding.Unicode);
             var result = _runner.Run(_schtasks, new[] { "/Create", "/TN", TaskName, "/XML", xmlPath, "/F" }, Timeout);
@@ -178,13 +178,13 @@ public sealed class AutoStartTask
     }
 
     /// <summary>
-    /// When the task exists but points at another copy of the app (moved / reinstalled), re-points it at
+    /// When the task points at a copy that no longer exists (moved / reinstalled), re-points it at
     /// <paramref name="exePath"/>. Returns true when the task was updated.
     /// </summary>
     public bool RepairIfMoved(string? registeredCommand, string exePath, string userId, out string error)
     {
         error = string.Empty;
-        if (registeredCommand is null || SamePath(registeredCommand, exePath))
+        if (string.IsNullOrWhiteSpace(registeredCommand) || SamePath(registeredCommand, exePath) || File.Exists(registeredCommand))
         {
             return false;
         }

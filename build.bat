@@ -19,7 +19,7 @@ if errorlevel 1 (
 
 echo.
 echo === 2/3  Build toan bo solution ===
-dotnet build GameOptimizer.sln -c Release
+dotnet build GameOptimizer.sln -c Release -m:1 -nr:false
 if errorlevel 1 exit /b 1
 
 echo.

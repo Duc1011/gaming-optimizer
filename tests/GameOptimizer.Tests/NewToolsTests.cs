@@ -182,11 +182,12 @@ public sealed class NewToolsTests
         var state = new AppState();
         var fp = PowerDrift.Capture(env.Power, env.Native)!;
 
-        AppStateRecorder.RecordPowerFingerprint(state, new[] { "sys.visualfx" }, fp, dryRun: false);
+        var none = Array.Empty<string>();
+        AppStateRecorder.RecordPowerFingerprint(state, new[] { "sys.visualfx" }, none, none, fp, dryRun: false);
         Assert.True(state.PowerAfterApply is null, "no power tweak in the run → nothing recorded");
-        AppStateRecorder.RecordPowerFingerprint(state, new[] { LaptopCoolTweak.TweakId }, fp, dryRun: true);
+        AppStateRecorder.RecordPowerFingerprint(state, new[] { LaptopCoolTweak.TweakId }, none, none, fp, dryRun: true);
         Assert.True(state.PowerAfterApply is null, "dry-run → nothing recorded");
-        AppStateRecorder.RecordPowerFingerprint(state, new[] { LaptopCoolTweak.TweakId }, fp, dryRun: false);
+        AppStateRecorder.RecordPowerFingerprint(state, new[] { LaptopCoolTweak.TweakId }, none, none, fp, dryRun: false);
         Assert.True(state.PowerAfterApply is not null, "recorded");
 
         var store = new JsonAppStateStore(Path.Combine(env.WorkDir, "state.json"));
@@ -230,5 +231,25 @@ public sealed class NewToolsTests
         Assert.True(AfterburnerLocator.Locate(new string?[] { null }, existing.Contains) is null, "not installed → null");
         Assert.True(AfterburnerLocator.IsRtssPath(@"C:\Program Files (x86)\RivaTuner Statistics Server\EncoderServer64.exe"), "RTSS helper");
         Assert.False(AfterburnerLocator.IsRtssPath(@"C:\OtherApp\EncoderServer64.exe"), "same name elsewhere is not touched");
+    }
+
+    [Test]
+    public void PowerFingerprint_OwnUndoWhileAnotherPowerTweakStaysApplied_IsReRecorded()
+    {
+        using var env = new TestEnvironment(Profiles.Laptop(onBattery: false));
+        var state = new AppState();
+        var before = PowerDrift.Capture(env.Power, env.Native)! with { BoostModeAc = 0 };
+        state.PowerAfterApply = before;
+        var after = before with { BoostModeAc = 2 };
+
+        // Custom run: undid Turbo-off, Core Parking (applied earlier) stays in the backup, nothing power-related planned.
+        AppStateRecorder.RecordPowerFingerprint(state, new[] { "sys.visualfx" }, new[] { LaptopCoolTweak.TweakId },
+            new[] { CoreParkingTweak.TweakId }, after, dryRun: false);
+        Assert.Equal(after, state.PowerAfterApply, "own undo re-recorded, not left to look like drift");
+
+        // A run that touches no power setting keeps the record as is.
+        AppStateRecorder.RecordPowerFingerprint(state, new[] { "sys.visualfx" }, Array.Empty<string>(),
+            new[] { CoreParkingTweak.TweakId }, before, dryRun: false);
+        Assert.Equal(after, state.PowerAfterApply, "unrelated run keeps the record");
     }
 }

@@ -9,7 +9,7 @@ namespace GameOptimizer.Core.Platform;
 /// Gracefully reports <see cref="IsAvailable"/> = false when no NVIDIA driver is installed.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class NvApiDrsService : INvApiService, IDisposable
+public sealed partial class NvApiDrsService : INvApiService, IDisposable
 {
     // Verified nvapi_QueryInterface IDs (NVIDIA NVAPI SDK nvapi.h).
     private const uint IdInitialize = 0x0150E828;
@@ -23,7 +23,7 @@ public sealed class NvApiDrsService : INvApiService, IDisposable
     private const uint IdDrsSetSetting = 0x577DD202;
     private const uint IdDrsRestoreProfileDefaultSetting = 0x53F0381E;
 
-    // Verified _NVDRS_SETTING_V1 memory layout (nvapi.h, #pragma pack(push, 8)):
+    // Verified _NVDRS_SETTING_V1 memory layout (nvapi.h, #pragma pack(push, 4)):
     //   [0]    uint version (sizeof=12320 | (1 << 16) = 0x00013020)
     //   [4]    wchar_t settingName[2048] (4096 bytes)
     //   [4100] uint settingId
@@ -45,6 +45,7 @@ public sealed class NvApiDrsService : INvApiService, IDisposable
 
     private IntPtr _libraryHandle;
     private bool _initialized;
+    private bool _disposed;
     private DateTime _lastLoadAttemptUtc;
 
     private NvApiNoArgDelegate? _initialize;
@@ -69,37 +70,39 @@ public sealed class NvApiDrsService : INvApiService, IDisposable
     /// driver can still be starting when the app opens; without a retry NVAPI-based tweaks stayed "not optimal"
     /// for the whole session after a reboot.
     /// </summary>
-    public bool IsAvailable => EnsureInitialized();
+    public bool IsAvailable
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return EnsureInitialized();
+            }
+        }
+    }
 
+    // Called inside every operation's lock so Dispose cannot unload the library between the check and a native call.
     private bool EnsureInitialized()
     {
-        if (_initialized)
+        if (_disposed || _initialized || DateTime.UtcNow - _lastLoadAttemptUtc < RetryInterval)
         {
-            return true;
-        }
-
-        lock (_gate)
-        {
-            if (_initialized || DateTime.UtcNow - _lastLoadAttemptUtc < RetryInterval)
-            {
-                return _initialized;
-            }
-
-            _lastLoadAttemptUtc = DateTime.UtcNow;
-            TryLoad();
             return _initialized;
         }
+
+        _lastLoadAttemptUtc = DateTime.UtcNow;
+        TryLoad();
+        return _initialized;
     }
 
     public uint? GetBaseProfileDword(uint settingId)
     {
-        if (!EnsureInitialized())
-        {
-            return null;
-        }
-
         lock (_gate)
         {
+            if (!EnsureInitialized())
+            {
+                return null;
+            }
+
             return WithBaseProfile(
                 save: false,
                 (session, profile) =>
@@ -130,13 +133,13 @@ public sealed class NvApiDrsService : INvApiService, IDisposable
 
     public bool SetBaseProfileDword(uint settingId, uint value)
     {
-        if (!EnsureInitialized())
-        {
-            return false;
-        }
-
         lock (_gate)
         {
+            if (!EnsureInitialized())
+            {
+                return false;
+            }
+
             return WithBaseProfile(
                 save: true,
                 (session, profile) =>
@@ -156,22 +159,32 @@ public sealed class NvApiDrsService : INvApiService, IDisposable
 
     public bool RestoreBaseProfileDefault(uint settingId)
     {
-        if (!EnsureInitialized() || _restoreDefault is null)
-        {
-            return false;
-        }
-
         lock (_gate)
         {
+            if (!EnsureInitialized() || _restoreDefault is null)
+            {
+                return false;
+            }
+
             return WithBaseProfile(
                 save: true,
                 (session, profile) => _restoreDefault(session, profile, settingId) == 0);
         }
     }
 
-    private T WithBaseProfile<T>(bool save, Func<IntPtr, IntPtr, T> action)
+    private T WithBaseProfile<T>(bool save, Func<IntPtr, IntPtr, T> action) => WithSession(save, session =>
     {
-        if (_createSession is null || _destroySession is null || _loadSettings is null || _getBaseProfile is null)
+        if (_getBaseProfile is null || _getBaseProfile(session, out var profile) != 0 || profile == IntPtr.Zero)
+        {
+            return default!;
+        }
+
+        return action(session, profile);
+    });
+
+    private T WithSession<T>(bool save, Func<IntPtr, T> action)
+    {
+        if (_createSession is null || _destroySession is null || _loadSettings is null)
         {
             return default!;
         }
@@ -188,12 +201,7 @@ public sealed class NvApiDrsService : INvApiService, IDisposable
                 return default!;
             }
 
-            if (_getBaseProfile(session, out var profile) != 0 || profile == IntPtr.Zero)
-            {
-                return default!;
-            }
-
-            var result = action(session, profile);
+            var result = action(session);
             if (save && result is bool ok && ok)
             {
                 if (_saveSettings is null || _saveSettings(session) != 0)
@@ -243,7 +251,9 @@ public sealed class NvApiDrsService : INvApiService, IDisposable
 
         try
         {
-            if (!NativeLibrary.TryLoad("nvapi64.dll", out _libraryHandle))
+            // The elevated app must load the Windows-installed driver, never a DLL placed beside the app.
+            var driverLibrary = Path.Combine(Environment.SystemDirectory, "nvapi64.dll");
+            if (!NativeLibrary.TryLoad(driverLibrary, out _libraryHandle))
             {
                 return;
             }
@@ -265,6 +275,7 @@ public sealed class NvApiDrsService : INvApiService, IDisposable
             _getSetting = Resolve<NvApiGetSettingDelegate>(query, IdDrsGetSetting);
             _setSetting = Resolve<NvApiSetSettingDelegate>(query, IdDrsSetSetting);
             _restoreDefault = Resolve<NvApiRestoreDefaultDelegate>(query, IdDrsRestoreProfileDefaultSetting);
+            ResolveGameProfileFunctions(query);
 
             if (_initialize is null || _createSession is null || _destroySession is null
                 || _loadSettings is null || _saveSettings is null || _getBaseProfile is null
@@ -321,6 +332,7 @@ public sealed class NvApiDrsService : INvApiService, IDisposable
     {
         lock (_gate)
         {
+            _disposed = true;
             CleanupLibrary();
         }
     }

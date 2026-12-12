@@ -275,16 +275,8 @@ public sealed class DnsTweak : TweakBase
         return NetworkPaths.SplitServers(raw);
     }
 
-    private static int ResolveIndex(TweakContext context, NetworkAdapterInfo nic, string? stored = null)
-    {
-        var resolved = context.Services.Network.ResolveInterfaceIndex(nic.Id);
-        if (resolved is not null)
-        {
-            return resolved.Value;
-        }
-
-        return int.TryParse(stored, NumberStyles.Integer, CultureInfo.InvariantCulture, out var idx) ? idx : nic.IfIndex;
-    }
+    private static bool SetServers(INetworkService network, int index, IReadOnlyList<string> servers) =>
+        servers.Count == 0 ? network.SetDnsDhcp(index) : network.SetDnsStatic(index, servers);
 
     public override TweakState GetCurrentState(TweakContext context)
     {
@@ -305,9 +297,10 @@ public sealed class DnsTweak : TweakBase
         var nic = context.Profile.ActiveNetwork;
         if (nic is not null)
         {
-            snapshot.Data["AdapterId"] = nic.Id;
-            snapshot.Data["IfIndex"] = nic.IfIndex.ToString(CultureInfo.InvariantCulture);
-            snapshot.Data["NameServer"] = string.Join(",", ReadCurrent(context, nic));
+            snapshot.Ipv4DnsByAdapter = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [nic.Id] = string.Join(",", ReadCurrent(context, nic)),
+            };
         }
 
         return snapshot;
@@ -334,43 +327,79 @@ public sealed class DnsTweak : TweakBase
             return Result(TweakOutcome.WouldApply, "Sẽ đổi DNS.", change);
         }
 
-        var index = ResolveIndex(context, nic);
-        var ok = desired.Count == 0 ? context.Services.Network.SetDnsDhcp(index) : context.Services.Network.SetDnsStatic(index, desired);
-        if (!ok)
+        var network = context.Services.Network;
+        if (network.ResolveInterfaceIndex(nic.Id) is not { } index)
+        {
+            return Result(TweakOutcome.Failed, "Không tìm được card mạng đã chọn để đổi DNS.");
+        }
+
+        if (!SetServers(network, index, desired))
         {
             return Result(TweakOutcome.Failed, "netsh không đổi được DNS.", change);
         }
 
-        context.Services.Network.FlushDnsCache();
+        network.FlushDnsCache();
         return Result(TweakOutcome.Applied, "Đã đổi DNS và flush cache.", change);
     }
 
     public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
     {
-        var nic = context.Profile.ActiveNetwork;
-        if (!snapshot.Data.TryGetValue("AdapterId", out var adapterId))
+        var originals = new Dictionary<string, string>(snapshot.Ipv4DnsByAdapter ?? [], StringComparer.OrdinalIgnoreCase);
+        if (snapshot.Data.TryGetValue("AdapterId", out var legacyAdapter) && snapshot.Data.TryGetValue("NameServer", out var legacyServers))
         {
-            return Reverted("Không có DNS gốc để khôi phục.");
+            originals[legacyAdapter] = legacyServers;
         }
 
-        // Use the adapter recorded in the snapshot, even if a different one is active now.
-        var adapter = nic is not null && string.Equals(nic.Id, adapterId, StringComparison.OrdinalIgnoreCase)
-            ? nic
-            : new NetworkAdapterInfo(adapterId, adapterId, string.Empty, NicType.Unknown, 0, 0, null, null);
-
-        snapshot.Data.TryGetValue("IfIndex", out var storedIndex);
-        var index = ResolveIndex(context, adapter, storedIndex);
-        var original = NetworkPaths.SplitServers(snapshot.Data.GetValueOrDefault("NameServer"));
-
-        var ok = original.Count == 0
-            ? context.Services.Network.SetDnsDhcp(index)
-            : context.Services.Network.SetDnsStatic(index, original);
-        if (ok)
+        var network = context.Services.Network;
+        var unresolved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var changed = false;
+        foreach (var (adapterId, storedServers) in originals)
         {
-            context.Services.Network.FlushDnsCache();
+            // Windows can reuse an old interface index. Always resolve the current index by the saved adapter GUID.
+            if (network.ResolveInterfaceIndex(adapterId) is not { } index)
+            {
+                unresolved.Add(adapterId, storedServers);
+                continue;
+            }
+
+            var original = NetworkPaths.SplitServers(storedServers);
+            var currentRaw = context.Services.Registry.GetValue(RegHive.LocalMachine,
+                $@"{RegistryPaths.TcpipInterfaces}\{adapterId}", RegistryPaths.NameServer)?.AsText;
+            if (NetworkPaths.SplitServers(currentRaw).SequenceEqual(original))
+            {
+                continue;
+            }
+
+            if (SetServers(network, index, original))
+            {
+                changed = true;
+            }
+            else
+            {
+                unresolved.Add(adapterId, storedServers);
+            }
         }
 
-        return ok ? Reverted($"DNS về lại: {Describe(original)}.") : Result(TweakOutcome.Failed, "Không khôi phục được DNS.");
+        if (changed)
+        {
+            network.FlushDnsCache();
+        }
+
+        if (unresolved.Count == 0)
+        {
+            return Reverted("Đã khôi phục DNS gốc.");
+        }
+
+        if (unresolved.Count < originals.Count)
+        {
+            snapshot.Ipv4DnsByAdapter = unresolved;
+            snapshot.Data.Remove("AdapterId");
+            snapshot.Data.Remove("IfIndex");
+            snapshot.Data.Remove("NameServer");
+            snapshot.RestoreProgressChanged = true;
+        }
+
+        return Result(TweakOutcome.Failed, $"Chưa khôi phục được DNS cho card mạng: {string.Join(", ", unresolved.Keys)}.");
     }
 
     public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;

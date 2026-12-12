@@ -111,7 +111,7 @@ public sealed class PlanSelectionTests
     }
 
     [Test]
-    public void Hags_IsCustomOnly_RejectsRx5000And6000_AndHagsOffOnlyAutoSelectsLowVramNonDlssFg()
+    public void Hags_IsCustomOnly_RegardlessOfDedicatedVram()
     {
         var rtx4070 = Profiles.Desktop(gpu: Profiles.Rtx4070, currentHagsEnabled: true);
         var rtx4060_8 = Profiles.Desktop(gpu: Profiles.Rtx4060_8Gb, currentHagsEnabled: true);
@@ -129,13 +129,12 @@ public sealed class PlanSelectionTests
         Assert.False(Item(Profiles.Desktop(gpu: Profiles.RadeonIgpu), UserPreset.Custom, "gpu.hags", new[] { "gpu.hags" }).Supported, "iGPU only → no HAGS");
         Assert.False(Item(Profiles.Desktop(build: 18363), UserPreset.Custom, "gpu.hags", new[] { "gpu.hags" }).Supported, "Win10 1909 → no HAGS");
 
-        // gpu.hags.off: auto-selected in Competitive ONLY when !SupportsDlssFrameGen && HagsRiskLowVram.
-        Assert.True(Item(rtx3060Ti_8, UserPreset.Competitive, "gpu.hags.off").Selected, "RTX 3060 Ti 8GB auto-disables HAGS in Competitive");
+        Assert.False(Item(rtx3060Ti_8, UserPreset.Competitive, "gpu.hags.off").Selected, "VRAM alone does not select HAGS off");
         Assert.False(Item(rtx3060Ti_8, UserPreset.Balanced, "gpu.hags.off").Selected, "HAGS off not in Balanced");
         Assert.False(Item(rtx4060_8, UserPreset.Competitive, "gpu.hags.off").Selected, "RTX 4060 8GB supports DLSS FG → never auto-disabled");
         Assert.True(Item(rtx4060_8, UserPreset.Custom, "gpu.hags.off", new[] { "gpu.hags.off" }).Selected, "RTX 4060 8GB can opt-in HAGS off in Custom");
         Assert.False(Item(rtx4070, UserPreset.Competitive, "gpu.hags.off").Selected, "RTX 4070 12GB never auto-disabled");
-        Assert.False(Item(rtx4070, UserPreset.Custom, "gpu.hags.off", new[] { "gpu.hags.off" }).Supported, "RTX 4070 12GB >8GB DLSS FG not suggested to turn off");
+        Assert.True(Item(rtx4070, UserPreset.Custom, "gpu.hags.off", new[] { "gpu.hags.off" }).Selected, "RTX 4070 can opt-in HAGS off in Custom");
         Assert.False(Item(rx6700, UserPreset.Competitive, "gpu.hags.off").Selected, "RX 6700 XT 12GB not low VRAM → CustomOnly");
         Assert.True(Item(rx6700, UserPreset.Custom, "gpu.hags.off", new[] { "gpu.hags.off" }).Selected, "RX 6700 XT can opt-in HAGS off in Custom");
     }

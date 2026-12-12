@@ -8,8 +8,8 @@ namespace GameOptimizer.Core.Engine;
 /// Coexistence with WiFiFix ("Wi-Fi Game Optimizer", the user's own app). During a game session WiFiFix holds
 /// Wi-Fi power = Max Perf and PCIe ASPM = Off on the active plan — the same two power-plan settings as
 /// <see cref="PcieAspmTweak"/> and <see cref="WifiPowerTweak"/>. From WiFiFix v1.2 it re-holds them on whatever plan
-/// is active and, at the end of the session, hands back the value this app set rather than its own old copy, so
-/// the two apps never undo each other. This class only reads WiFiFix's state file to explain that in the log.
+/// is active and tracks changes made during the session for restoration. An equal write by either app is
+/// indistinguishable from the WiFiFix-owned value. This class uses the session file to surface that case in the log.
 /// </summary>
 public static class WiFiFixInterop
 {
@@ -56,10 +56,10 @@ public static class WiFiFixInterop
             return null;
         }
 
-        var notice = "WiFiFix đang trong phiên game: nó giữ Wi-Fi Max Perf + PCIe ASPM Off tới hết phiên, "
-            + "rồi trả lại đúng giá trị app này vừa đặt — Wi-Fi không bị ảnh hưởng, hai app không giành nhau.";
+        var notice = "WiFiFix đang giữ Wi-Fi Max Perf và PCIe ASPM Off trong phiên game. "
+            + "Kiểm tra lại hai mục nguồn sau khi WiFiFix kết thúc phiên.";
         return restoring
             ? notice
-            : notice + " Nếu PCIe ASPM đang Off sẵn do WiFiFix giữ, sau khi thoát game mục này có thể hiện \"chưa áp dụng\" — bấm tối ưu lại một lần.";
+            : notice + " Nếu một mục trở về \"chưa áp dụng\" khi phiên kết thúc, bấm tối ưu lại để áp mục đó.";
     }
 }

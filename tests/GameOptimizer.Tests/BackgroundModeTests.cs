@@ -116,7 +116,7 @@ public sealed class BackgroundModeTests
             Assert.True(task.Register(Exe, User, out var error), error);
             Assert.True(runner.LastXmlFileContent!.StartsWith("<?xml version=\"1.0\" encoding=\"UTF-16\"?>"), "UTF-16 file for schtasks /XML");
             Assert.Equal(Exe, task.RegisteredCommand());
-            Assert.False(File.Exists(Path.Combine(dir, "autostart-task.xml")), "temp XML deleted");
+            Assert.Equal(0, Directory.EnumerateFiles(dir, "autostart-task-*.xml").Count(), "temp XML deleted");
 
             Assert.True(task.Unregister(out error), error);
             Assert.True(task.RegisteredCommand() is null, "switch off leaves nothing behind");
@@ -163,6 +163,10 @@ public sealed class BackgroundModeTests
 
             task.Register(@"D:\old\GameOptimizer.exe", User, out _);
             Assert.False(task.RepairIfMoved(@"d:\OLD\gameoptimizer.exe", @"D:\old\GameOptimizer.exe", User, out _), "same path, other case");
+
+            var installedCopy = Path.Combine(dir, "GameOptimizer.exe");
+            File.WriteAllText(installedCopy, string.Empty);
+            Assert.False(task.RepairIfMoved(installedCopy, Exe, User, out _), "leave a working installed copy selected");
 
             Assert.True(task.RepairIfMoved(task.RegisteredCommand(), Exe, User, out var error), error);
             Assert.Equal(Exe, task.RegisteredCommand(), "re-pointed at the installed copy");

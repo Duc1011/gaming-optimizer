@@ -35,6 +35,9 @@ public interface IPowerService
     /// <summary>Duplicates a (possibly hidden) scheme template and returns the new scheme GUID.</summary>
     Guid? DuplicateScheme(Guid source);
 
+    /// <summary>Duplicates to a reserved GUID. Must fail when that GUID already exists.</summary>
+    Guid? DuplicateScheme(Guid source, Guid destination) => null;
+
     bool RenameScheme(Guid scheme, string name);
 
     bool DeleteScheme(Guid scheme);
@@ -116,6 +119,11 @@ public interface INvApiService
     bool SetBaseProfileDword(uint settingId, uint value);
 
     bool RestoreBaseProfileDefault(uint settingId);
+
+    NvidiaGameProfileDword? ReadGameProfileDword(string executablePath, uint settingId) => null;
+
+    /// <summary>Sets a local override (null removes it) only if the observed setting still matches.</summary>
+    bool WriteGameProfileDword(string executablePath, uint settingId, NvidiaGameProfileDword expected, uint? value) => false;
 }
 
 /// <summary>
@@ -126,14 +134,19 @@ public interface IProcessBoostService
 {
     ForegroundProcessInfo? GetForegroundProcess();
 
-    IReadOnlyList<ProcessSnapshot> ListRunningProcesses();
+    IReadOnlyList<BackgroundCpuSample> SampleBackgroundCpu();
+
+    long? GetProcessIdentity(int processId);
 
     uint? GetPriorityClass(int processId);
 
-    bool SetPriorityClass(int processId, uint priorityClass);
+    bool SetPriorityClass(int processId, uint priorityClass, long expectedIdentity);
+
+    bool TryGetEcoQos(int processId, out bool? enabled);
 
     /// <param name="enabled">true = EcoQoS ON (throttle), false = EcoQoS OFF (exempt game), null = OS default.</param>
-    bool SetEcoQos(int processId, bool? enabled);
+    /// <param name="expectedIdentity">The expected process creation time, to reject reused PIDs.</param>
+    bool SetEcoQos(int processId, bool? enabled, long expectedIdentity);
 }
 
 /// <summary>
@@ -237,6 +250,8 @@ public interface IRestorePointService
 public interface IHardwareDetector
 {
     Task<HardwareProfile> DetectAsync(CancellationToken cancellationToken = default);
+
+    Task<HardwareProfile> RefreshRuntimeAsync(HardwareProfile profile, CancellationToken cancellationToken = default);
 }
 
 public interface IDiagnosticService

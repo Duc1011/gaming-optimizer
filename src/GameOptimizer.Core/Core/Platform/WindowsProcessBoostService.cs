@@ -8,16 +8,13 @@ using GameOptimizer.Core.Models;
 namespace GameOptimizer.Core.Platform;
 
 /// <summary>
-/// 100% anti-cheat safe Win32 process priority and EcoQoS (ProcessPowerThrottling) helper.
-/// Uses ONLY standard query/information Win32 APIs — never injects DLLs, never opens memory,
-/// never sets REALTIME_PRIORITY_CLASS, and strictly refuses system / anti-cheat processes.
+/// Uses Windows scheduling APIs for process priority and EcoQoS. System and anti-cheat processes are excluded.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class WindowsProcessBoostService : IProcessBoostService
 {
     private const uint ProcessSetInformation = 0x0200;
     private const uint ProcessQueryLimitedInformation = 0x1000;
-    private const uint RealtimePriorityClass = 0x00000100;
     private const int ProcessPowerThrottlingInfoClass = 4;
     private const uint ProcessPowerThrottlingCurrentVersion = 1;
     private const uint ProcessPowerThrottlingExecutionSpeed = 0x1;
@@ -61,15 +58,19 @@ public sealed class WindowsProcessBoostService : IProcessBoostService
         }
     }
 
-    public IReadOnlyList<ProcessSnapshot> ListRunningProcesses()
+    public IReadOnlyList<BackgroundCpuSample> SampleBackgroundCpu()
     {
-        var list = new List<ProcessSnapshot>();
+        var samples = new List<BackgroundCpuSample>();
         foreach (var proc in Process.GetProcesses())
         {
             try
             {
-                var wsMb = proc.WorkingSet64 / (1024 * 1024);
-                list.Add(new ProcessSnapshot(proc.Id, proc.ProcessName, wsMb));
+                var name = proc.ProcessName;
+                if (ProcessBoostRules.IsBackgroundHog(name))
+                {
+                    var timing = ReadCpuSample(proc.Id);
+                    samples.Add(new BackgroundCpuSample(proc.Id, name, timing?.Identity, timing?.CpuTicks));
+                }
             }
             catch
             {
@@ -81,7 +82,27 @@ public sealed class WindowsProcessBoostService : IProcessBoostService
             }
         }
 
-        return list;
+        return samples;
+    }
+
+    private static (long Identity, long CpuTicks)? ReadCpuSample(int processId)
+    {
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)processId);
+        if (handle == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        try
+        {
+            return GetProcessTimes(handle, out var creation, out _, out var kernel, out var user)
+                ? (creation, kernel + user)
+                : null;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
     }
 
     public uint? GetPriorityClass(int processId)
@@ -103,10 +124,28 @@ public sealed class WindowsProcessBoostService : IProcessBoostService
         }
     }
 
-    public bool SetPriorityClass(int processId, uint priorityClass)
+    public long? GetProcessIdentity(int processId)
+    {
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)processId);
+        if (handle == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        try
+        {
+            return ReadCreationTime(handle);
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    public bool SetPriorityClass(int processId, uint priorityClass, long expectedIdentity)
     {
         // Safety guard: NEVER allow REALTIME_PRIORITY_CLASS (can freeze Windows input/audio).
-        if (priorityClass == RealtimePriorityClass || IsProtectedPid(processId))
+        if (priorityClass == ProcessBoostRules.RealtimePriorityClass || IsProtectedPid(processId))
         {
             return false;
         }
@@ -119,7 +158,7 @@ public sealed class WindowsProcessBoostService : IProcessBoostService
 
         try
         {
-            return SetPriorityClassNative(handle, priorityClass);
+            return ReadCreationTime(handle) == expectedIdentity && SetPriorityClassNative(handle, priorityClass);
         }
         finally
         {
@@ -127,7 +166,34 @@ public sealed class WindowsProcessBoostService : IProcessBoostService
         }
     }
 
-    public bool SetEcoQos(int processId, bool? enabled)
+    public bool TryGetEcoQos(int processId, out bool? enabled)
+    {
+        enabled = null;
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)processId);
+        if (handle == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (!TryReadPowerThrottling(handle, out var state))
+            {
+                return false;
+            }
+
+            enabled = (state.ControlMask & ProcessPowerThrottlingExecutionSpeed) == 0
+                ? null
+                : (state.StateMask & ProcessPowerThrottlingExecutionSpeed) != 0;
+            return true;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    public bool SetEcoQos(int processId, bool? enabled, long expectedIdentity)
     {
         if (IsProtectedPid(processId))
         {
@@ -142,12 +208,18 @@ public sealed class WindowsProcessBoostService : IProcessBoostService
 
         try
         {
-            var state = new PROCESS_POWER_THROTTLING_STATE
+            if (ReadCreationTime(handle) != expectedIdentity || !TryReadPowerThrottling(handle, out var state))
             {
-                Version = ProcessPowerThrottlingCurrentVersion,
-                ControlMask = enabled.HasValue ? ProcessPowerThrottlingExecutionSpeed : 0u,
-                StateMask = enabled == true ? ProcessPowerThrottlingExecutionSpeed : 0u,
-            };
+                return false;
+            }
+
+            state.ControlMask &= ~ProcessPowerThrottlingExecutionSpeed;
+            state.StateMask &= state.ControlMask;
+            if (enabled.HasValue)
+            {
+                state.ControlMask |= ProcessPowerThrottlingExecutionSpeed;
+                state.StateMask |= enabled.Value ? ProcessPowerThrottlingExecutionSpeed : 0u;
+            }
 
             return SetProcessInformation(
                 handle,
@@ -162,6 +234,22 @@ public sealed class WindowsProcessBoostService : IProcessBoostService
         finally
         {
             CloseHandle(handle);
+        }
+    }
+
+    private static long? ReadCreationTime(IntPtr handle) =>
+        GetProcessTimes(handle, out var creation, out _, out _, out _) ? creation : null;
+
+    private static bool TryReadPowerThrottling(IntPtr handle, out PROCESS_POWER_THROTTLING_STATE state)
+    {
+        state = new PROCESS_POWER_THROTTLING_STATE { Version = ProcessPowerThrottlingCurrentVersion };
+        try
+        {
+            return GetProcessInformation(handle, ProcessPowerThrottlingInfoClass, ref state, Marshal.SizeOf<PROCESS_POWER_THROTTLING_STATE>());
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return false;
         }
     }
 
@@ -258,6 +346,16 @@ public sealed class WindowsProcessBoostService : IProcessBoostService
 
     [DllImport("kernel32.dll", EntryPoint = "SetPriorityClass", SetLastError = true)]
     private static extern bool SetPriorityClassNative(IntPtr hProcess, uint dwPriorityClass);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessTimes(IntPtr hProcess, out long creation, out long exit, out long kernel, out long user);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetProcessInformation(
+        IntPtr hProcess,
+        int processInformationClass,
+        ref PROCESS_POWER_THROTTLING_STATE processInformation,
+        int processInformationSize);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool SetProcessInformation(

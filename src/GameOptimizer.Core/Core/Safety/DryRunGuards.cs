@@ -61,6 +61,8 @@ internal sealed class ReadOnlyPowerService : IPowerService
 
     public Guid? DuplicateScheme(Guid source) => throw new DryRunViolationException("DuplicateScheme");
 
+    public Guid? DuplicateScheme(Guid source, Guid destination) => throw new DryRunViolationException("DuplicateScheme");
+
     public bool RenameScheme(Guid scheme, string name) => throw new DryRunViolationException("RenameScheme");
 
     public bool DeleteScheme(Guid scheme) => throw new DryRunViolationException("DeleteScheme");
@@ -156,6 +158,12 @@ internal sealed class ReadOnlyNvApiService : INvApiService
 
     public bool RestoreBaseProfileDefault(uint settingId) =>
         throw new DryRunViolationException($"NvApi.RestoreBaseProfileDefault(0x{settingId:X8})");
+
+    public NvidiaGameProfileDword? ReadGameProfileDword(string executablePath, uint settingId) =>
+        _inner.ReadGameProfileDword(executablePath, settingId);
+
+    public bool WriteGameProfileDword(string executablePath, uint settingId, NvidiaGameProfileDword expected, uint? value) =>
+        throw new DryRunViolationException($"NvApi.WriteGameProfileDword(0x{settingId:X8})");
 }
 
 public sealed class NullMachinePolicyService : IMachinePolicyService

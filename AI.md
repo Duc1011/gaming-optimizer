@@ -35,7 +35,7 @@ AI **BẮT BUỘC** tuân thủ các nguyên tắc sau trong mọi dòng code:
    - **KHÔNG** tắt Pagefile (Virtual Memory) — dễ gây crash game AAA.
    - **KHÔNG** xóa/gỡ Xbox Identity, Microsoft Store, Windows Update cốt lõi.
    - **KHÔNG** ép các lệnh `bcdedit` nguy hiểm (`useplatformclock`, `disabledynamictick` mù quáng, `tscsyncpolicy`) trong chế độ 1 chạm.
-   - **KHÔNG** inject DLL vào tiến trình game, sửa file game hoặc can thiệp bộ nhớ game.
+   - **KHÔNG** inject DLL vào tiến trình game, sửa tệp thực thi hoặc tài nguyên game, hay can thiệp bộ nhớ game. Có thể hướng dẫn dùng menu chính thức. Chỉ tự động đổi cấu hình người dùng qua cơ chế được nhà phát hành hoặc hãng driver công bố, có phạm vi theo game, xem trước và khôi phục chính xác.
    - **KHÔNG** thêm tweak placebo/vô nghĩa (`SecondLevelDataCache`, `IOPageLockLimit`, `AlwaysUnloadDLL`, v.v.).
 
 ---
@@ -84,11 +84,15 @@ Mọi tính năng tối ưu phải cài đặt cùng một interface chuẩn:
 
 ## 4. Phạm vi Tối ưu Chuẩn Kỹ thuật (Verified Tweak Scope)
 
-| Nhóm | Hạng mục được phép & kiểm chứng | Lưu ý kỹ thuật |
+Các mục dưới đây là ví dụ. Có thể bổ sung hồ sơ Windows hoặc GPU theo tệp `.exe` qua giao diện được hãng công bố. Thử riêng từng thay đổi và đo trong game trước khi đưa vào preset một chạm.
+
+FPS và hồ sơ NVIDIA theo game được quản lý trong game hoặc công cụ của hãng. Các preset tự động của Gaming Optimizer giữ các thiết lập này của người dùng.
+
+| Nhóm | Ví dụ hạng mục | Lưu ý kỹ thuật |
 | :--- | :--- | :--- |
 | **CPU** | Ultimate/High Performance Power Plan, `PowerThrottlingOff` cho gaming, `Win32PrioritySeparation` (tối ưu foreground responsiveness), Game Mode ON, Timer Resolution (chỉ giữ khi bật Boost/Game, tự nhả khi tắt) | Kiểm tra Laptop cắm sạc (AC) hay dùng pin (DC); tôn trọng kiến trúc Hybrid/X3D |
 | **GPU** | Tắt GameDVR / Background Capture, bật Game Mode, HAGS (theo OS & GPU), MSI Mode (`MSISupported = 1` cho GPU/NIC nếu thiết bị hỗ trợ), tùy chọn bật/tắt MPO (fix stutter trên một số cấu hình), tối ưu cấu hình nguồn GPU an toàn | Luôn kiểm tra tồn tại đường dẫn PCI device trước khi bật MSI Mode; không sửa cứng `DevicePriority` nguy hiểm |
-| **RAM & OS** | MMCSS (`SystemResponsiveness = 10`, `Games` subkey: `GPU Priority = 8`, `Priority = 6`, `Scheduling Category = High`), dọn Standby Memory (`NtSetSystemInformation`) | Không đặt `SystemResponsiveness = 0` (Win10/11 fallback về 20); không đụng Pagefile |
+| **RAM & OS** | MMCSS (`SystemResponsiveness = 10`, `Tasks\Games\Scheduling Category = High`), dọn Standby Memory (`NtSetSystemInformation`) | `SystemResponsiveness = 0` được xử lý thành `20`. MMCSS chỉ áp dụng lớp `Games` cho luồng đã đăng ký lớp này. [Tài liệu MMCSS](https://learn.microsoft.com/en-us/windows/win32/procthread/multimedia-class-scheduler-service) |
 | **Network** | `NetworkThrottlingIndex = 0xffffffff`, tắt Nagle (`TcpAckFrequency = 1`, `TCPNoDelay = 1`) trên đúng NIC đang hoạt động, tắt NIC Power Saving / EEE (khi cắm điện), DNS nhanh (Cloudflare/Google/Auto), Flush DNS/ARP, kiểm tra RSS & TCP Auto-Tuning (`normal`) | Không tắt TCP Auto-Tuning (làm giảm tốc độ mạng); nhận diện đúng GUID của card mạng đang kết nối |
 | **Storage** | Kiểm tra TRIM cho SSD/NVMe, dọn file tạm an toàn (`%TEMP%`, Shader Cache tùy chọn có cảnh báo) | Không xóa file đang bị lock; bỏ qua lỗi nhẹ và ghi log rõ |
 
@@ -127,6 +131,7 @@ Trước khi đánh dấu bất kỳ tính năng nào là "Hoàn thành", AI ph�
   - `TweakOrchestrator` → chạy **Dry-Run** hoàn toàn không ghi vào Registry/hệ thống thật.
 - [ ] **Kiểm tra đối xứng:** Mọi tweak mới đều có `Apply`, `Revert`, `Verify` và giải thích kỹ thuật rõ ràng.
 - [ ] **An toàn:** Không có lệnh nào nằm trong Danh sách Cấm ở Mục 2.
+- [ ] **Kiểm chứng FPS:** Đo FPS trung bình và 1% low bằng frametime của đúng tiến trình game. So nhiều lượt A/B trong cùng cảnh, giữ nguyên độ phân giải, cấu hình, nguồn điện và nhiệt độ ban đầu. Chỉ thay đổi mục đang thử. Công bố kết quả gắn với phần cứng và phiên bản game đã đo.
 
 ---
 

@@ -175,6 +175,8 @@ public sealed class FakePower : IPowerService
 
     public Dictionary<(Guid, Guid, Guid), uint> AcValues { get; } = new();
 
+    public HashSet<Guid> DeniedAcWriteSchemes { get; } = new();
+
     public uint DefaultAcValue { get; set; } = 1;
 
     public Guid Active { get; set; } = PowerGuids.Balanced;
@@ -217,17 +219,18 @@ public sealed class FakePower : IPowerService
         return true;
     }
 
-    public Guid? DuplicateScheme(Guid source)
+    public Guid? DuplicateScheme(Guid source) => DuplicateScheme(source, Guid.NewGuid());
+
+    public Guid? DuplicateScheme(Guid source, Guid destination)
     {
         Mutations++;
-        if (!Schemes.ContainsKey(source) && !HiddenTemplates.Contains(source))
+        if ((!Schemes.ContainsKey(source) && !HiddenTemplates.Contains(source)) || Schemes.ContainsKey(destination))
         {
             return null;
         }
 
-        var id = Guid.NewGuid();
-        Schemes[id] = source == PowerGuids.UltimatePerformance ? "Ultimate Performance" : "Copy";
-        return id;
+        Schemes[destination] = source == PowerGuids.UltimatePerformance ? "Ultimate Performance" : "Copy";
+        return destination;
     }
 
     public bool RenameScheme(Guid scheme, string name)
@@ -250,6 +253,11 @@ public sealed class FakePower : IPowerService
     public bool WriteAcValueIndex(Guid scheme, Guid subgroup, Guid setting, uint value)
     {
         Mutations++;
+        if (!Schemes.ContainsKey(scheme) || DeniedAcWriteSchemes.Contains(scheme))
+        {
+            return false;
+        }
+
         AcValues[(scheme, subgroup, setting)] = value;
         return true;
     }
@@ -419,6 +427,36 @@ public sealed class FakeNvApi : INvApiService
 
     public int Mutations { get; private set; }
 
+    public Dictionary<(string Path, uint SettingId), NvidiaGameProfileDword> GameSettings { get; } = new();
+
+    private readonly Dictionary<(string Path, uint SettingId), uint?> _inheritedGameValues = new();
+
+    public bool RejectGameWrites { get; set; }
+
+    public int GameMutations { get; private set; }
+
+    public void SeedGameSetting(string path, uint settingId, string profileName, string applications, uint? inheritedValue, uint? localOverride = null)
+    {
+        _inheritedGameValues[(path, settingId)] = inheritedValue;
+        GameSettings[(path, settingId)] = new NvidiaGameProfileDword(profileName, applications, localOverride ?? inheritedValue, localOverride);
+    }
+
+    public NvidiaGameProfileDword? ReadGameProfileDword(string executablePath, uint settingId) =>
+        IsAvailable ? GameSettings.GetValueOrDefault((executablePath, settingId)) : null;
+
+    public bool WriteGameProfileDword(string executablePath, uint settingId, NvidiaGameProfileDword expected, uint? value)
+    {
+        var key = (executablePath, settingId);
+        if (RejectGameWrites || ReadGameProfileDword(executablePath, settingId) != expected)
+        {
+            return false;
+        }
+
+        GameMutations++;
+        GameSettings[key] = expected with { Value = value ?? _inheritedGameValues.GetValueOrDefault(key), LocalOverride = value };
+        return true;
+    }
+
     public uint? GetBaseProfileDword(uint settingId) =>
         IsAvailable && BaseSettings.TryGetValue(settingId, out var v) ? v : null;
 
@@ -454,27 +492,47 @@ public sealed class FakeProcessBoost : IProcessBoostService
 {
     public ForegroundProcessInfo? Foreground { get; set; }
 
-    public List<ProcessSnapshot> Running { get; } = new();
+    public List<BackgroundCpuSample> Running { get; } = new();
 
     public Dictionary<int, uint> Priorities { get; } = new();
 
     public Dictionary<int, bool?> EcoQos { get; } = new();
 
+    public Dictionary<int, long> Identities { get; } = new();
+
     public ForegroundProcessInfo? GetForegroundProcess() => Foreground;
 
-    public IReadOnlyList<ProcessSnapshot> ListRunningProcesses() => Running;
+    public IReadOnlyList<BackgroundCpuSample> SampleBackgroundCpu() => Running;
+
+    public long? GetProcessIdentity(int processId) => Identities.GetValueOrDefault(processId, processId);
 
     public uint? GetPriorityClass(int processId) =>
         Priorities.TryGetValue(processId, out var p) ? p : GameOptimizer.Core.Engine.ProcessBoostRules.NormalPriorityClass;
 
-    public bool SetPriorityClass(int processId, uint priorityClass)
+    public bool SetPriorityClass(int processId, uint priorityClass, long expectedIdentity)
     {
+        if (GetProcessIdentity(processId) != expectedIdentity)
+        {
+            return false;
+        }
+
         Priorities[processId] = priorityClass;
         return true;
     }
 
-    public bool SetEcoQos(int processId, bool? enabled)
+    public bool TryGetEcoQos(int processId, out bool? enabled)
     {
+        enabled = EcoQos.GetValueOrDefault(processId);
+        return true;
+    }
+
+    public bool SetEcoQos(int processId, bool? enabled, long expectedIdentity)
+    {
+        if (GetProcessIdentity(processId) != expectedIdentity)
+        {
+            return false;
+        }
+
         EcoQos[processId] = enabled;
         return true;
     }

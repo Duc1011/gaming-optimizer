@@ -120,7 +120,6 @@ public sealed class DiagnosticService : IDiagnosticService
             PingLossPercent = ping?.LossPercent ?? 0,
             OptimizedCount = local.progress.Optimized,
             ApplicableCount = local.progress.Total,
-            BoostTimerHeld = _boost?.IsTimerHeld ?? false,
             TweakOptimal = local.states,
             CpuEffectiveMhz = local.cpu?.EffectiveMhz,
             CpuBaseMhz = local.cpu?.BaseMhz,
@@ -193,23 +192,15 @@ public sealed class DiagnosticService : IDiagnosticService
 
     public static (string StatusText, string AdvisoryText) BuildVbsSummary(bool vbsRunning, bool hvciRunning)
     {
-        if (vbsRunning && hvciRunning)
+        var status = (vbsRunning, hvciRunning) switch
         {
-            return (
-                "Đang BẬT (VBS + HVCI) · thường giảm 0–10% FPS (TB ~5%)",
-                "Core Isolation / Memory Integrity đang chạy. Benchmark (Tom's Hardware, Digital Trends): tắt thủ công thường được +0–10% FPS, trung bình ~5%; CPU cũ không có MBEC (trước Intel đời 7 / AMD Zen 2) mất nhiều hơn. NHƯNG FACEIT AC có thể yêu cầu Memory Integrity và Riot Vanguard báo VAN: RESTRICTION 5 khi HVCI tắt. Tool chỉ chẩn đoán, không tự tắt bảo mật.");
-        }
+            (true, true) => "VBS và Memory Integrity đang chạy",
+            (true, false) => "Chỉ phát hiện VBS đang chạy",
+            (false, true) => "Phát hiện Memory Integrity đang chạy",
+            _ => "Chưa phát hiện VBS hoặc Memory Integrity đang chạy",
+        };
 
-        if (vbsRunning)
-        {
-            return (
-                "VBS đang BẬT (HVCI tắt) · giảm ~1–5% FPS",
-                "Virtualization-Based Security đang chạy (HVCI tắt). Lưu ý: FACEIT AC / Riot Vanguard có thể yêu cầu VBS + HVCI; chỉ tắt VBS nếu bạn không dùng các anti-cheat này.");
-        }
-
-        return (
-            "Đã TẮT (không tốn overhead FPS)",
-            "Không có hao hụt FPS từ VBS/HVCI. Nếu chơi FACEIT AC hoặc Valorant gặp lỗi yêu cầu bảo mật, hãy bật lại Core Isolation trong Windows Security.");
+        return (status, "Xem Chi tiết cách ly lõi trong Windows Security để kiểm tra cấu hình. Giữ cùng cấu hình bảo mật khi so sánh FPS trước và sau.");
     }
 
     public static string BuildHagsVerdict(HardwareProfile profile, bool? hagsEnabled)
@@ -219,37 +210,14 @@ public sealed class DiagnosticService : IDiagnosticService
             ? $"{Math.Round(gpu.VramMb / 1024.0, MidpointRounding.AwayFromZero):0} GB VRAM"
             : "VRAM ?";
 
-        if (hagsEnabled == true)
+        var configuration = hagsEnabled switch
         {
-            if (gpu is not null && HardwareRules.HagsRiskLowVram(gpu))
-            {
-                return $"BẬT · {vramLabel} · ⚠ Dễ tụt 1% Low / lag OBS (nên tắt nếu không dùng DLSS FG)";
-            }
+            true => "Cấu hình BẬT",
+            false => "Cấu hình TẮT",
+            null => "Mặc định Windows hoặc chưa đọc được",
+        };
 
-            if (gpu is not null && HardwareRules.SupportsDlssFrameGen(gpu))
-            {
-                return $"BẬT · {vramLabel} · OK (cần cho DLSS Frame Gen; tắt nếu lag OBS)";
-            }
-
-            if (gpu is not null && !HardwareRules.SupportsHags(gpu))
-            {
-                return $"BẬT · {vramLabel} · ⚠ GPU không khuyến nghị HAGS";
-            }
-
-            return $"BẬT · {vramLabel} · ~0% FPS (tắt nếu gặp stutter/OBS lag)";
-        }
-
-        if (hagsEnabled == false)
-        {
-            if (gpu is not null && HardwareRules.SupportsDlssFrameGen(gpu) && !HardwareRules.HagsRiskLowVram(gpu))
-            {
-                return $"TẮT · {vramLabel} · Ổn định (cần bật lại nếu dùng DLSS 3/4 Frame Gen)";
-            }
-
-            return $"TẮT · {vramLabel} · Tốt cho 1% Low & stream OBS";
-        }
-
-        return $"Mặc định OS · {vramLabel}";
+        return $"{configuration} · {vramLabel}";
     }
 
     private T Safe<T>(Func<T> func, T fallback)
@@ -313,13 +281,7 @@ public static class DiagnosticComparer
             return "—";
         }
 
-        var ms = $"{s.TimerResolutionMs.Value.ToString("0.###", CultureInfo.InvariantCulture)} ms";
-        if (!s.BoostActive)
-        {
-            return $"{ms} (chưa bật Gaming Boost)";
-        }
-
-        return s.BoostTimerHeld ? $"{ms} (Gaming Boost ĐANG BẬT)" : $"{ms} (Gaming Boost bật · chưa giữ timer)";
+        return $"{s.TimerResolutionMs.Value.ToString("0.###", CultureInfo.InvariantCulture)} ms";
     }
 
     /// <summary>Recounts a snapshot's X/Y for another preset's plan (preset switch without re-measuring).</summary>
@@ -342,7 +304,7 @@ public static class DiagnosticComparer
             ? "0 tiến trình nền nặng"
             : $"{s.BackgroundHogCount} tiến trình ({s.BackgroundHogRamMb / 1024.0:0.00} GB)";
         string FmtBoost(DiagnosticSnapshot s) => !s.BoostActive
-            ? (s.GlobalTimerResolutionEnabled ? "TẮT (GlobalTimer Win11: Bật)" : "TẮT")
+            ? "TẮT"
             : s.BoostedGameName is not null
                 ? $"BẬT · Game: {s.BoostedGameName} · Hạ {s.ThrottledHogCount} nền"
                 : "BẬT · Đang chờ game";

@@ -52,7 +52,7 @@ public sealed record NetworkAdapterInfo(
 /// <summary>
 /// Snapshot of the machine that every tweak consults before doing anything (AI.md §2.3 Hardware-Aware).
 /// </summary>
-public sealed class HardwareProfile
+public sealed record HardwareProfile
 {
     public CpuInfo Cpu { get; init; } = new("Không xác định", CpuVendor.Unknown, 0, 0, false, false, false);
 

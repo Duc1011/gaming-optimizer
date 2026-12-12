@@ -6,6 +6,7 @@ using GameOptimizer.Core.Safety;
 using GameOptimizer.Diagnostics;
 using GameOptimizer.Tweaks.Cpu;
 using GameOptimizer.Tweaks.Gpu;
+using GameOptimizer.Tweaks.Memory;
 using GameOptimizer.Tweaks.Network;
 using GameOptimizer.Tweaks.SystemOps;
 
@@ -107,6 +108,32 @@ public sealed class TweakBehaviorTests
     }
 
     [Test]
+    public void Mmcss_OnlyChangesSupportedValues_AndRestoresLegacySnapshotEntries()
+    {
+        using var env = new TestEnvironment();
+        var tweak = new MmcssTweak();
+        var ctx = Ctx(env);
+        const RegHive hive = RegHive.LocalMachine;
+        const string gamesTask = RegistryPaths.MmcssGamesTask;
+        env.Registry.Seed(hive, gamesTask, RegistryPaths.GpuPriority, RegValue.DWord(3));
+        env.Registry.Seed(hive, gamesTask, RegistryPaths.Priority, RegValue.DWord(4));
+
+        var snap = tweak.CaptureSnapshot(ctx)!;
+        Assert.Equal(TweakOutcome.Applied, tweak.Apply(ctx, dryRun: false).Outcome);
+        Assert.True(tweak.Verify(ctx), "verify supported MMCSS values");
+        Assert.Equal(2, snap.Registry.Count);
+        Assert.Equal(3L, env.Registry.GetValue(hive, gamesTask, RegistryPaths.GpuPriority)?.AsNumber);
+        Assert.Equal(4L, env.Registry.GetValue(hive, gamesTask, RegistryPaths.Priority)?.AsNumber);
+        Assert.Equal("Normal", env.Registry.GetValue(hive, gamesTask, RegistryPaths.SfioPriority)?.AsText);
+
+        // Old builds could have saved and edited an MMCSS field that new builds no longer touch.
+        snap.Registry.Add(RegistryValueSnapshot.From(hive, gamesTask, RegistryPaths.GpuPriority, keyExisted: true, value: RegValue.DWord(1)));
+        Assert.Equal(TweakOutcome.Reverted, tweak.Revert(ctx, snap).Outcome);
+        Assert.Equal(1L, env.Registry.GetValue(hive, gamesTask, RegistryPaths.GpuPriority)?.AsNumber);
+        Assert.Equal("Medium", env.Registry.GetValue(hive, gamesTask, RegistryPaths.SchedulingCategory)?.AsText);
+    }
+
+    [Test]
     public void HagsOff_ApplyVerifyRevert()
     {
         using var env = new TestEnvironment(Profiles.Desktop(gpu: Profiles.Rtx3060Ti_8Gb, currentHagsEnabled: true));
@@ -121,6 +148,43 @@ public sealed class TweakBehaviorTests
 
         tweak.Revert(ctx, snap);
         Assert.Equal(2L, env.Registry.GetValue(RegHive.LocalMachine, RegistryPaths.GraphicsDrivers, RegistryPaths.HwSchMode)?.AsNumber);
+    }
+
+    [Test]
+    public void HagsOppositeSelections_LeaveRegistryUntouched_AndAllowUnrelatedTweaks()
+    {
+        using var env = new TestEnvironment();
+        const RegHive hive = RegHive.LocalMachine;
+        var toggles = new[] { HagsOffTweak.TweakId, HagsTweak.TweakId, GameModeTweak.TweakId };
+        env.Registry.Seed(hive, RegistryPaths.GraphicsDrivers, RegistryPaths.HwSchMode, RegValue.DWord(2));
+        env.Registry.Seed(RegHive.CurrentUser, RegistryPaths.GameBar, RegistryPaths.AutoGameModeEnabled, RegValue.DWord(0));
+
+        var report = env.Run(UserPreset.Custom, dryRun: false, toggles);
+        foreach (var id in new[] { HagsOffTweak.TweakId, HagsTweak.TweakId })
+        {
+            Assert.Equal(TweakOutcome.Failed, report.Results.Single(r => r.TweakId == id).Outcome);
+            Assert.False(env.Backup.Load()!.Snapshots.ContainsKey(id), "conflicting setting never gets a snapshot");
+        }
+
+        Assert.Equal(TweakOutcome.Applied, report.Results.Single(r => r.TweakId == GameModeTweak.TweakId).Outcome);
+        Assert.Equal(2L, env.Registry.GetValue(hive, RegistryPaths.GraphicsDrivers, RegistryPaths.HwSchMode)?.AsNumber);
+    }
+
+    [Test]
+    public void LegacyHagsOffSnapshot_SurvivesPresetSwitchAndRestoresBeforeOtherChanges()
+    {
+        using var env = new TestEnvironment();
+        const RegHive hive = RegHive.LocalMachine;
+        env.Registry.Seed(hive, RegistryPaths.GraphicsDrivers, RegistryPaths.HwSchMode, RegValue.DWord(2));
+
+        // This is the original ordering used when Esports used to apply HAGS off automatically.
+        env.Run(UserPreset.Custom, dryRun: false, new[] { HagsOffTweak.TweakId });
+        env.Run(UserPreset.Balanced, dryRun: false);
+        Assert.True(env.Backup.Load()!.Snapshots.ContainsKey(HagsOffTweak.TweakId), "keep rollback from an older build");
+        Assert.Equal(1L, env.Registry.GetValue(hive, RegistryPaths.GraphicsDrivers, RegistryPaths.HwSchMode)?.AsNumber);
+
+        env.Orchestrator.Restore(env.Profile);
+        Assert.Equal(2L, env.Registry.GetValue(hive, RegistryPaths.GraphicsDrivers, RegistryPaths.HwSchMode)?.AsNumber);
     }
 
     [Test]
@@ -254,7 +318,32 @@ public sealed class TweakBehaviorTests
     }
 
     [Test]
-    public void GameGpuPreference_ApplyVerifyRevert_AndDualGpuPreset()
+    public void GameGpuPreference_SavesOriginalsBeforeApplyingDiscoveredTargets()
+    {
+        using var env = new TestEnvironment(Profiles.RyzenLaptop(onBattery: false));
+        var tweak = new GameGpuPreferenceTweak();
+        const string game = @"D:\Games\WWM\wwm.exe";
+        const string newGame = @"D:\Games\New\game.exe";
+        env.Options.GameExecutablePaths = new List<string> { game };
+        var snapshot = tweak.CaptureSnapshot(Ctx(env))!;
+        env.Options.GameExecutablePaths.Add(newGame);
+        var ctx = new TweakContext(env.Profile, env.Services, UserPreset.Balanced, env.Options, env.Log)
+        {
+            CapturedSnapshot = snapshot,
+        };
+
+        var report = tweak.Apply(ctx, dryRun: false);
+        Assert.Equal(TweakOutcome.Applied, report.Outcome);
+        Assert.Equal(1, report.Changes.Count);
+        Assert.True(env.Registry.GetValue(RegHive.CurrentUser, RegistryPaths.DirectXUserGpuPreferences, newGame) is null,
+            "an executable discovered after capture must wait for the next apply");
+        tweak.Revert(ctx, snapshot);
+        Assert.True(env.Registry.GetValue(RegHive.CurrentUser, RegistryPaths.DirectXUserGpuPreferences, game) is null,
+            "the original missing value is restored");
+    }
+
+    [Test]
+    public void GameGpuPreference_ApplyVerifyRevert_OnlyWhenExplicitlySelected()
     {
         using var env = new TestEnvironment();
         const string exe = @"C:\Games\Valorant\VALORANT-Win64-Shipping.exe";
@@ -264,7 +353,7 @@ public sealed class TweakBehaviorTests
         var snap = tweak.CaptureSnapshot(ctx)!;
 
         Assert.Equal(PresetLevel.CustomOnly, tweak.GetMinPreset(Profiles.Desktop()), "single GPU is CustomOnly");
-        Assert.Equal(PresetLevel.Balanced, tweak.GetMinPreset(Profiles.Laptop(onBattery: false)), "dual GPU is Balanced");
+        Assert.Equal(PresetLevel.CustomOnly, tweak.GetMinPreset(Profiles.Laptop(onBattery: false)), "dual GPU preference is opt-in");
 
         Assert.Equal(TweakOutcome.Applied, tweak.Apply(ctx, false).Outcome);
         var val = env.Registry.GetValue(RegHive.CurrentUser, RegistryPaths.DirectXUserGpuPreferences, exe)?.AsText;
@@ -488,22 +577,15 @@ public sealed class TweakBehaviorTests
     }
 
     [Test]
-    public void GamingBoost_HoldsAndReleasesTimer_PurgesOnLowFreeRam()
+    public void GamingBoost_PreservesStandbyCacheAndTimerEvenWhenFreeRamIsLow()
     {
         var native = new FakeNative { Memory = new MemoryStatus(16384, 8000, 6000, 500) };
-        using (var boost = new GamingBoostService(native, NullLogSink.Instance))
-        {
-            boost.Start();
-            Assert.True(native.TimerHeld, "timer held while boost on");
-            Assert.True(boost.CheckOnce(DateTime.UtcNow), "purge when free RAM is low");
-            Assert.False(boost.CheckOnce(DateTime.UtcNow.AddSeconds(5)), "rate limited");
-            boost.Stop();
-            Assert.False(native.TimerHeld, "timer released on stop");
-        }
-
-        native.Memory = new MemoryStatus(16384, 12000, 6000, 8000);
-        var idle = new GamingBoostService(native, NullLogSink.Instance);
-        Assert.False(idle.CheckOnce(DateTime.UtcNow), "no purge when plenty of free RAM");
+        using var boost = new GamingBoostService(native, NullLogSink.Instance);
+        boost.Start();
+        boost.CheckOnce(DateTime.UtcNow);
+        boost.Stop();
+        Assert.Equal(0, native.TimerCalls);
+        Assert.Equal(0, native.Purges);
     }
 
     [Test]
@@ -516,26 +598,30 @@ public sealed class TweakBehaviorTests
         };
         proc.Running.AddRange(new[]
         {
-            new ProcessSnapshot(100, "cs2", 2048),
-            new ProcessSnapshot(200, "chrome", 900),
-            new ProcessSnapshot(201, "Spotify", 300),
-            new ProcessSnapshot(300, "vgc", 80),
-            new ProcessSnapshot(301, "EasyAntiCheat", 60),
-            new ProcessSnapshot(302, "dwm", 120),
+            new BackgroundCpuSample(100, "cs2"),
+            new BackgroundCpuSample(200, "chrome", Identity: 200, CpuTicks: 0),
+            new BackgroundCpuSample(201, "Spotify", Identity: 201, CpuTicks: 0),
+            new BackgroundCpuSample(300, "vgc"),
+            new BackgroundCpuSample(301, "EasyAntiCheat"),
+            new BackgroundCpuSample(302, "dwm"),
         });
 
-        using var boost = new GamingBoostService(native, NullLogSink.Instance, proc);
+        using var boost = new GamingBoostService(native, NullLogSink.Instance, proc) { EnableProcessBoost = true };
         boost.Start();
-        Assert.False(native.TimerHeld, "timer skipped on battery");
-        Assert.True(boost.IsTimerSkippedOnBattery, "flagged skipped on battery");
+        var now = DateTime.UtcNow;
+        boost.CheckOnce(now);
+        Assert.False(proc.Priorities.ContainsKey(100), "game priority unchanged on battery");
 
-        boost.CheckOnce(DateTime.UtcNow);
+        native.CurrentPowerSource = PowerSource.Ac;
+        proc.Running[1] = proc.Running[1] with { CpuTicks = TimeSpan.FromSeconds(1).Ticks };
+        boost.CheckOnce(now.AddSeconds(3));
         Assert.Equal("cs2", boost.BoostedGameName);
-        Assert.Equal(ProcessBoostRules.HighPriorityClass, proc.Priorities[100], "game boosted to HIGH");
-        Assert.Equal(false, proc.EcoQos[100], "game EcoQoS OFF");
+        Assert.Equal(ProcessBoostRules.AboveNormalPriorityClass, proc.Priorities[100], "game boosted on AC");
+        Assert.False(proc.EcoQos.ContainsKey(100), "OS-managed game QoS stays untouched");
         Assert.Equal(ProcessBoostRules.BelowNormalPriorityClass, proc.Priorities[200], "chrome throttled");
         Assert.Equal(true, proc.EcoQos[200], "chrome EcoQoS ON");
-        Assert.Equal(2, boost.ThrottledHogCount);
+        Assert.Equal(1, boost.ThrottledHogCount);
+        Assert.False(proc.Priorities.ContainsKey(201), "an idle background process stays untouched");
         Assert.False(proc.Priorities.ContainsKey(300), "vgc untouched");
         Assert.False(proc.Priorities.ContainsKey(301), "EasyAntiCheat untouched");
         Assert.False(proc.Priorities.ContainsKey(302), "dwm untouched");

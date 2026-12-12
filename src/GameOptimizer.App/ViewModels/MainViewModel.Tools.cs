@@ -276,11 +276,11 @@ public sealed partial class MainViewModel
 
     public bool HasPowerDrift => _powerDriftText.Length > 0;
 
-    /// <summary>Remembers the power settings right after a run that applied power tweaks.</summary>
-    private void RecordPowerFingerprint(IEnumerable<string> tweakIds)
+    /// <summary>Remembers the power settings right after a run that applied or undid power tweaks.</summary>
+    private void RecordPowerFingerprint(IEnumerable<string> plannedTweakIds, IEnumerable<string> revertedTweakIds)
     {
         var fingerprint = PowerDrift.Capture(_app.System.Power, _app.System.Native);
-        AppStateRecorder.RecordPowerFingerprint(_state, tweakIds, fingerprint, dryRun: false);
+        AppStateRecorder.RecordPowerFingerprint(_state, plannedTweakIds, revertedTweakIds, BackedUpTweakIds(), fingerprint, dryRun: false);
         PowerDriftText = string.Empty;
         _lastLoggedDrift = null;
     }

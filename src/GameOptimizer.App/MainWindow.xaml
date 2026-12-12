@@ -305,23 +305,6 @@
             </Style.Triggers>
         </Style>
 
-        <!-- Runtime Gaming Boost live status styles -->
-        <Style x:Key="BoostTimerText" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="11.5" />
-            <Setter Property="TextWrapping" Value="Wrap" />
-            <Setter Property="Foreground" Value="{StaticResource Brush.Muted}" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding BoostTimerStatusKind}" Value="ok">
-                    <Setter Property="Foreground" Value="{StaticResource Brush.Accent}" />
-                    <Setter Property="FontWeight" Value="SemiBold" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding BoostTimerStatusKind}" Value="warn">
-                    <Setter Property="Foreground" Value="{StaticResource Brush.Warn}" />
-                    <Setter Property="FontWeight" Value="SemiBold" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
-
         <Style x:Key="BoostProcessText" TargetType="TextBlock">
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="TextWrapping" Value="Wrap" />
@@ -575,7 +558,7 @@
                         <Button Style="{StaticResource DangerButton}" Content="{StaticResource Str.Button.RestoreBig}"
                                 Command="{Binding RestoreCommand}" Margin="0,0,0,10" Padding="14,10"
                                 ToolTip="Đưa toàn bộ thay đổi về đúng giá trị gốc trước khi tối ưu (có bản sao lưu)."
-                                Visibility="{Binding HasBackup, Converter={StaticResource BoolToVis}}" />
+                                Visibility="{Binding CanRestore, Converter={StaticResource BoolToVis}}" />
 
                         <ProgressBar Style="{StaticResource SlimProgress}" Value="{Binding Progress, Mode=OneWay}" Maximum="100"
                                      Visibility="{Binding IsBusy, Converter={StaticResource BoolToVis}}" />
@@ -670,7 +653,7 @@
                                       ToolTip="{StaticResource Str.Tools.CloseToTrayTip}" Margin="0,0,0,7">
                                 <TextBlock Text="{StaticResource Str.Tools.CloseToTray}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
-                            <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding StartWithWindows, Mode=TwoWay}"
+                            <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding StartWithWindows, Mode=TwoWay}" IsEnabled="{Binding IsIdle}"
                                       ToolTip="{StaticResource Str.Tools.StartWithWindowsTip}" Margin="0,0,0,10">
                                 <TextBlock Text="{StaticResource Str.Tools.StartWithWindows}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
@@ -678,13 +661,7 @@
                             <!-- Live Runtime Boost Status Box -->
                             <Border Background="{StaticResource Brush.Surface2}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="1"
                                     CornerRadius="9" Padding="10,8" Margin="0,0,0,10">
-                                <StackPanel>
-                                    <TextBlock Text="{Binding BoostTimerStatusText}" Style="{StaticResource BoostTimerText}" />
-                                    <TextBlock Text="{Binding BoostProcessStatusText}" Style="{StaticResource BoostProcessText}" Margin="0,4,0,0" />
-                                    <TextBlock Text="{Binding BoostWin11TimerHint}" Foreground="{StaticResource Brush.Warn}" FontSize="11"
-                                               TextWrapping="Wrap" Margin="0,5,0,0"
-                                               Visibility="{Binding ShowWin11TimerHint, Converter={StaticResource BoolToVis}}" />
-                                </StackPanel>
+                                <TextBlock Text="{Binding BoostProcessStatusText}" Style="{StaticResource BoostProcessText}" />
                             </Border>
 
                             <!-- Runtime Boost Sub-Toggles (Process Boost & Background Hog Throttle) -->
@@ -693,7 +670,6 @@
                                 <TextBlock Text="{StaticResource Str.Tools.ProcessBoost}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
                             <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableBackgroundThrottle, Mode=TwoWay}"
-                                      IsEnabled="{Binding EnableProcessBoost}"
                                       ToolTip="{StaticResource Str.Tools.BgThrottleTip}" Margin="0,0,0,12">
                                 <TextBlock Text="{StaticResource Str.Tools.BgThrottle}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
@@ -809,6 +785,9 @@
                                     </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
+                            <Expander Header="{StaticResource Str.GamePref.FrameTimeGuide}" Foreground="{StaticResource Brush.Accent}" Margin="0,6,0,0">
+                                <TextBlock Text="{StaticResource Str.GamePref.BenchmarkGuide}" Style="{StaticResource MutedText}" TextWrapping="Wrap" FontSize="11.5" Margin="0,6,0,0" />
+                            </Expander>
                         </StackPanel>
                     </Border>
 

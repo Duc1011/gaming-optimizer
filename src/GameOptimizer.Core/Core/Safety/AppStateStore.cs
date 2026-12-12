@@ -11,6 +11,8 @@ namespace GameOptimizer.Core.Safety;
 /// </summary>
 public sealed class AppState
 {
+    public const int CurrentSchemaVersion = 2;
+
     public int SchemaVersion { get; set; } = 1;
 
     /// <summary>
@@ -44,14 +46,33 @@ public sealed class AppState
     /// <summary>Set when an optimization/restore changed something that needs a reboot; cleared once the PC rebooted.</summary>
     public DateTime? PendingRebootSinceUtc { get; set; }
 
-    /// <summary>Tweaks that were applied and are waiting for a reboot to take full effect.</summary>
+    /// <summary>Tweaks waiting for a reboot to complete either an apply or a restore.</summary>
     public List<string> PendingRebootTweakIds { get; set; } = new();
+
+    /// <summary>The subset of pending tweaks already active in this boot and waiting to be undone.</summary>
+    public List<string> PendingRestoreRebootTweakIds { get; set; } = new();
+
+    /// <summary>
+    /// Reboot-bound tweaks undone by a preset switch (Esports → Cân bằng / Siêu mát) during the boot session
+    /// <see cref="DeferredRevertBootUtc"/>: their original value is back in place but the tweak stays in effect until the next
+    /// restart. No reboot is asked for; re-applying one in the same session needs no reboot either.
+    /// </summary>
+    public List<string> DeferredRevertTweakIds { get; set; } = new();
+
+    public DateTime? DeferredRevertBootUtc { get; set; }
+
+    /// <summary>Time of the last deferred revert, distinguishing a real restart from the initial boot estimate.</summary>
+    public DateTime? DeferredRevertSinceUtc { get; set; }
 
     /// <summary>Boot time (UTC) of the session in which a pending reboot was detected as completed.</summary>
     public DateTime? RebootCompletedBootUtc { get; set; }
 
     /// <summary>Turn Gaming Boost on automatically when the app opens.</summary>
     public bool AutoStartGamingBoost { get; set; }
+
+    public bool EnableGameProcessPriority { get; set; }
+
+    public bool EnableMeasuredBackgroundThrottle { get; set; } = true;
 
     /// <summary>Closing the window (X) hides the app in the tray so Gaming Boost keeps running; "Thoát hẳn" quits.</summary>
     public bool CloseToTray { get; set; } = true;
@@ -98,7 +119,7 @@ public sealed class JsonAppStateStore : IAppStateStore
         {
             if (!File.Exists(FilePath))
             {
-                return new AppState();
+                return new AppState { SchemaVersion = AppState.CurrentSchemaVersion };
             }
 
             try
@@ -108,13 +129,15 @@ public sealed class JsonAppStateStore : IAppStateStore
                 state.ExcludedGameExecutablePaths ??= new();
                 state.LastCustomSelection ??= new();
                 state.PendingRebootTweakIds ??= new();
+                state.PendingRestoreRebootTweakIds ??= new();
+                state.DeferredRevertTweakIds ??= new();
                 state.OsLockedRegistryKeys ??= new();
                 return state;
             }
             catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
             {
                 TryMoveCorrupt();
-                return new AppState();
+                return new AppState { SchemaVersion = AppState.CurrentSchemaVersion };
             }
         }
     }

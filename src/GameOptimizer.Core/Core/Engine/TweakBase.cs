@@ -73,6 +73,81 @@ public abstract class TweakBase : ITweak
         new(Id, outcome, message, changes, RequiresReboot && outcome == TweakOutcome.Applied);
 
     protected TweakResult Reverted(string message = "Đã khôi phục giá trị gốc.") => Result(TweakOutcome.Reverted, message);
+
+    protected static void CaptureAcPowerValue(TweakContext context, TweakSnapshot snapshot, Guid scheme, Guid subgroup, Guid setting)
+    {
+        if (context.Services.Power.ReadAcValueIndex(scheme, subgroup, setting) is { } value)
+        {
+            (snapshot.PowerAcValues ??= []).Add(new PowerAcValueSnapshot(scheme, subgroup, setting, value));
+        }
+    }
+
+    // An OEM service or another optimizer can switch the active plan after capture. Only write targets that were saved.
+    protected static uint? GetCapturedAcPowerValue(TweakContext context, Guid scheme, Guid subgroup, Guid setting) =>
+        context.CapturedSnapshot is { } saved
+            ? saved.PowerAcValues?.FirstOrDefault(value => value.Scheme == scheme && value.Subgroup == subgroup && value.Setting == setting)?.Value
+            : context.Services.Power.ReadAcValueIndex(scheme, subgroup, setting);
+
+    protected TweakResult RevertAcPowerValues(TweakContext context, TweakSnapshot snapshot, Guid subgroup,
+        params (Guid Setting, string Key)[] legacySettings)
+    {
+        var originals = snapshot.PowerAcValues?.ToList() ?? [];
+        if (snapshot.Data.TryGetValue("Scheme", out var schemeText) && Guid.TryParse(schemeText, out var legacyScheme))
+        {
+            foreach (var (setting, key) in legacySettings)
+            {
+                if (!snapshot.Data.TryGetValue(key, out var text) || !uint.TryParse(text, out var value))
+                {
+                    continue;
+                }
+
+                // The old-format entry predates any typed entry captured during a later reapply.
+                originals.RemoveAll(entry => entry.Scheme == legacyScheme && entry.Subgroup == subgroup && entry.Setting == setting);
+                originals.Add(new PowerAcValueSnapshot(legacyScheme, subgroup, setting, value));
+            }
+        }
+
+        if (originals.Count == 0)
+        {
+            return Reverted("Không có giá trị nguồn gốc để ghi lại.");
+        }
+
+        var power = context.Services.Power;
+        var plans = power.ListSchemes().Select(s => s.Id).ToHashSet();
+        if (plans.Count == 0)
+        {
+            return Result(TweakOutcome.Failed, "Không đọc được danh sách Power Plan để khôi phục.");
+        }
+
+        var unresolved = new List<PowerAcValueSnapshot>();
+        foreach (var value in originals.Where(value => plans.Contains(value.Scheme)))
+        {
+            // Equal on disk can still mean a previous write succeeded without activating the settings of the live plan.
+            if (!power.WriteAcValueIndex(value.Scheme, value.Subgroup, value.Setting, value.Value))
+            {
+                unresolved.Add(value);
+            }
+        }
+
+        if (unresolved.Count == 0)
+        {
+            return Reverted();
+        }
+
+        if (unresolved.Count < originals.Count)
+        {
+            snapshot.PowerAcValues = unresolved;
+            snapshot.Data.Remove("Scheme");
+            foreach (var (_, key) in legacySettings)
+            {
+                snapshot.Data.Remove(key);
+            }
+
+            snapshot.RestoreProgressChanged = true;
+        }
+
+        return Result(TweakOutcome.Failed, "Không ghi lại được toàn bộ thiết lập nguồn.");
+    }
 }
 
 /// <summary>One-shot actions (flush/purge/clean): nothing to snapshot or revert (AI.md §2.2).</summary>
@@ -116,6 +191,11 @@ public abstract class RegistryTweakBase : TweakBase
 
     protected static RegValue? Read(TweakContext context, RegistryTarget t) =>
         context.Services.Registry.GetValue(t.Hive, t.KeyPath, t.ValueName);
+
+    protected static bool HasCapturedRegistryTarget(TweakContext context, RegistryTarget target) =>
+        context.CapturedSnapshot is not { } saved || saved.Registry.Any(entry => entry.Hive == target.Hive
+            && string.Equals(entry.KeyPath, target.KeyPath, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(entry.ValueName, target.ValueName, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Best-effort read: null + false when the OS denies access.</summary>
     protected static bool TryRead(TweakContext context, RegistryTarget t, out RegValue? value)
@@ -370,6 +450,17 @@ public abstract class RegistryTweakBase : TweakBase
                 continue; // Never invent device/interface keys.
             }
 
+            if (!HasCapturedRegistryTarget(context, t))
+            {
+                if (!t.BestEffort)
+                {
+                    throw new InvalidOperationException($"Chưa sao lưu được giá trị gốc: {t.Display}");
+                }
+
+                context.Log.Write(new LogEntry(DateTime.Now, LogLevel.Warning, $"Bỏ qua khóa tùy chọn chưa sao lưu: {t.Display}", Id));
+                continue;
+            }
+
             pending.Add((t, current));
         }
 
@@ -511,12 +602,7 @@ public abstract class PowerSettingTweakBase : TweakBase
         var active = context.Services.Power.GetActiveScheme();
         if (active is not null)
         {
-            snapshot.Data["Scheme"] = active.Value.ToString();
-            var value = context.Services.Power.ReadAcValueIndex(active.Value, _subgroup, _setting);
-            if (value is not null)
-            {
-                snapshot.Data["AcValue"] = value.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            }
+            CaptureAcPowerValue(context, snapshot, active.Value, _subgroup, _setting);
         }
 
         return snapshot;
@@ -525,16 +611,21 @@ public abstract class PowerSettingTweakBase : TweakBase
     public override TweakResult Apply(TweakContext context, bool dryRun)
     {
         var power = context.Services.Power;
+        if (!dryRun && context.Profile.IsLaptop && context.Services.Native.GetCurrentPowerSource() == PowerSource.Battery)
+        {
+            return Result(TweakOutcome.Skipped, "Máy đã chuyển sang dùng pin — bỏ qua thay đổi nguồn AC.");
+        }
+
         var active = power.GetActiveScheme();
         if (active is null)
         {
             return Result(TweakOutcome.Failed, "Không đọc được Power Plan đang dùng.");
         }
 
-        var value = power.ReadAcValueIndex(active.Value, _subgroup, _setting);
+        var value = GetCapturedAcPowerValue(context, active.Value, _subgroup, _setting);
         if (value is null)
         {
-            return Result(TweakOutcome.Skipped, $"Plan hiện tại không có thiết lập {_label}.");
+            return Result(TweakOutcome.Skipped, $"Không có giá trị gốc cho {_label} trên Power Plan đang dùng.");
         }
 
         if (value == _desired)
@@ -553,24 +644,8 @@ public abstract class PowerSettingTweakBase : TweakBase
             : Result(TweakOutcome.Failed, "powrprof từ chối ghi thiết lập.");
     }
 
-    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
-    {
-        if (!snapshot.Data.TryGetValue("Scheme", out var schemeText) || !Guid.TryParse(schemeText, out var scheme)
-            || !snapshot.Data.TryGetValue("AcValue", out var valueText) || !uint.TryParse(valueText, out var value))
-        {
-            return Reverted("Không có giá trị gốc để ghi lại.");
-        }
-
-        var power = context.Services.Power;
-        if (power.ListSchemes().All(s => s.Id != scheme))
-        {
-            return Reverted("Power Plan gốc không còn tồn tại — bỏ qua.");
-        }
-
-        return power.WriteAcValueIndex(scheme, _subgroup, _setting, value)
-            ? Reverted()
-            : Result(TweakOutcome.Failed, "Không ghi lại được thiết lập nguồn.");
-    }
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot) =>
+        RevertAcPowerValues(context, snapshot, _subgroup, (_setting, "AcValue"));
 
     public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
 

@@ -32,6 +32,13 @@ public sealed class WindowsHardwareDetector : IHardwareDetector
     public Task<HardwareProfile> DetectAsync(CancellationToken cancellationToken = default) =>
         Task.Run(Detect, cancellationToken);
 
+    public Task<HardwareProfile> RefreshRuntimeAsync(HardwareProfile profile, CancellationToken cancellationToken = default) =>
+        Task.Run(() => profile with
+        {
+            PowerSource = profile.IsLaptop ? Safe(DetectLaptopPowerSource, PowerSource.Unknown, "nguồn điện") : PowerSource.Ac,
+            ActiveNetwork = Safe(DetectNetwork, null, "card mạng"),
+        }, cancellationToken);
+
     private HardwareProfile Detect()
     {
         var cpu = Safe(DetectCpu, new CpuInfo("Không xác định", CpuVendor.Unknown, 0, Environment.ProcessorCount, false, false, false), "CPU");
@@ -353,14 +360,22 @@ public sealed class WindowsHardwareDetector : IHardwareDetector
             return (FormFactor.Desktop, PowerSource.Ac);
         }
 
-        var source = !hasStatus ? PowerSource.Unknown : status.ACLineStatus switch
+        return (FormFactor.Laptop, hasStatus ? DecodePowerSource(status.ACLineStatus) : PowerSource.Unknown);
+    }
+
+    private static PowerSource DetectLaptopPowerSource()
+    {
+        var status = new SYSTEM_POWER_STATUS();
+        return GetSystemPowerStatus(ref status) ? DecodePowerSource(status.ACLineStatus) : PowerSource.Unknown;
+    }
+
+    private static PowerSource DecodePowerSource(byte acLineStatus) =>
+        acLineStatus switch
         {
             1 => PowerSource.Ac,
             0 => PowerSource.Battery,
             _ => PowerSource.Unknown,
         };
-        return (FormFactor.Laptop, source);
-    }
 
     private OsInfo DetectOs()
     {

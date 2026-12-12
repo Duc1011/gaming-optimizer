@@ -75,11 +75,14 @@ public partial class App : Application
         _tray.BoostToggleRequested += (_, _) => window.ViewModel.ToggleBoostFromTray();
         _tray.ExitRequested += (_, _) =>
         {
-            window.ExitApp();
-            RequestShutdown(); // also covers a window that was never shown (started hidden from the tray)
+            if (window.TryExitApp())
+            {
+                RequestShutdown();
+            }
         };
         window.ViewModel.PropertyChanged += OnViewModelChanged;
         _tray.SetBoost(window.ViewModel.IsBoostOn, window.ViewModel.IsIdle);
+        _tray.SetExitEnabled(window.ViewModel.IsIdle);
 
         SessionEnding += (_, _) => window.PrepareForSessionEnd();
 
@@ -120,6 +123,7 @@ public partial class App : Application
         if (_window is not null && e.PropertyName is nameof(MainViewModel.IsBoostOn) or nameof(MainViewModel.IsIdle))
         {
             _tray?.SetBoost(_window.ViewModel.IsBoostOn, _window.ViewModel.IsIdle);
+            _tray?.SetExitEnabled(_window.ViewModel.IsIdle);
         }
     }
 

@@ -4,6 +4,7 @@ using GameOptimizer.Core.Engine;
 using GameOptimizer.Core.Models;
 using GameOptimizer.Core.Safety;
 using GameOptimizer.Diagnostics;
+using GameOptimizer.Tweaks.Cpu;
 using GameOptimizer.Tweaks.Gpu;
 using GameOptimizer.Tweaks.SystemOps;
 
@@ -136,9 +137,10 @@ public sealed class RebootPersistenceTests
         using var env = new TestEnvironment(afterReboot);
         env.Registry.Seed(RegHive.LocalMachine, RegistryPaths.GraphicsDrivers, RegistryPaths.HwSchMode, RegValue.DWord(1));
 
-        var item = TweakOrchestrator.BuildPlan(TweakCatalog.CreateDefault(), afterReboot, UserPreset.Competitive).Single(p => p.Tweak.Id == HagsOffTweak.TweakId);
-        Assert.True(item.Supported && item.Selected, "still part of Esports after reboot: " + item.Reason);
-        Assert.True(new HagsOffTweak().GetCurrentState(Ctx(env, env.Options, UserPreset.Competitive)).IsOptimal, "HAGS off is optimal");
+        var item = TweakOrchestrator.BuildPlan(TweakCatalog.CreateDefault(), afterReboot, UserPreset.Custom, new[] { HagsOffTweak.TweakId })
+            .Single(p => p.Tweak.Id == HagsOffTweak.TweakId);
+        Assert.True(item.Supported && item.Selected, "still available in Custom after reboot: " + item.Reason);
+        Assert.True(new HagsOffTweak().GetCurrentState(Ctx(env, env.Options, UserPreset.Custom)).IsOptimal, "HAGS off is configured");
     }
 
     [Test]
@@ -283,6 +285,111 @@ public sealed class RebootPersistenceTests
         Assert.Equal(HagsOffTweak.TweakId, state.PendingRebootTweakIds.Single(), "undoing HAGS needs a reboot too");
     }
 
+    [Test]
+    public void Restore_BeforeTheFirstReboot_CancelsPendingApplies()
+    {
+        using var env = new TestEnvironment();
+        var state = new AppState { SchemaVersion = AppState.CurrentSchemaVersion };
+        var boot = new DateTime(2026, 1, 1, 8, 0, 0, DateTimeKind.Utc);
+        var applied = env.Run(UserPreset.Competitive, dryRun: false);
+        AppStateRecorder.RecordApply(state, applied, UserPreset.Competitive, null, env.Options, boot.AddMinutes(10), boot);
+        Assert.True(RebootTracker.IsApplyPending(state, GlobalTimerResolutionTweak.TweakId));
+
+        var restored = env.Orchestrator.Restore(env.Profile, options: env.Options);
+        AppStateRecorder.RecordRestore(state, restored, env.Orchestrator.Backup.HasBackup, env.Catalog, env.Options, boot.AddMinutes(20), boot);
+        Assert.Equal(RebootStatus.None, RebootTracker.Evaluate(state, boot, out _));
+        Assert.Equal(0, state.PendingRestoreRebootTweakIds.Count);
+    }
+
+    [Test]
+    public void Restore_ReapplyAndDowngradeInSameBoot_TracksStillActiveTimer()
+    {
+        using var env = new TestEnvironment();
+        const string timer = GlobalTimerResolutionTweak.TweakId;
+        var afterBoot = new DateTime(2026, 1, 1, 9, 0, 0, DateTimeKind.Utc);
+        var state = new AppState { SchemaVersion = AppState.CurrentSchemaVersion };
+        var first = env.Run(UserPreset.Competitive, dryRun: false);
+        AppStateRecorder.RecordApply(state, first, UserPreset.Competitive, null, env.Options, afterBoot.AddMinutes(-20), afterBoot.AddHours(-1));
+
+        var firstRestore = env.Orchestrator.Restore(env.Profile, options: env.Options);
+        AppStateRecorder.RecordRestore(state, firstRestore, env.Orchestrator.Backup.HasBackup, env.Catalog, env.Options, afterBoot.AddMinutes(5), afterBoot);
+        Assert.True(RebootTracker.IsRestorePending(state, timer), "after reboot, the timer is still active until the restore is completed");
+        state = JsonAppStateStore.Deserialize(JsonAppStateStore.Serialize(state));
+        Assert.False(AppStateRecorder.HealPresetSwitchRebootFlags(state, Array.Empty<string>(), afterBoot));
+
+        AppStateRecorder.RecordApply(state, env.Run(UserPreset.Competitive, dryRun: false), UserPreset.Competitive, null, env.Options, afterBoot.AddMinutes(10), afterBoot);
+        Assert.False(state.PendingRebootTweakIds.Contains(timer), "the timer was already active in this boot");
+
+        AppStateRecorder.RecordApply(state, env.Run(UserPreset.Balanced, dryRun: false), UserPreset.Balanced, null, env.Options, afterBoot.AddMinutes(15), afterBoot);
+        Assert.True(state.DeferredRevertTweakIds.Contains(timer));
+        Assert.False(state.PendingRebootTweakIds.Contains(timer), "a preset downgrade does not ask for a reboot");
+
+        var finalRestore = env.Orchestrator.Restore(env.Profile, options: env.Options);
+        AppStateRecorder.RecordRestore(state, finalRestore, env.Orchestrator.Backup.HasBackup, env.Catalog, env.Options, afterBoot.AddMinutes(20), afterBoot);
+        Assert.True(RebootTracker.IsRestorePending(state, timer), "full restore asks for a reboot for the still-active timer");
+        AppStateRecorder.RecordRestore(state, new RunReport { IsRestore = true }, backupRemains: false, env.Catalog, env.Options, afterBoot.AddMinutes(25), afterBoot);
+        Assert.True(RebootTracker.IsRestorePending(state, timer), "a repeated restore must not erase the pending reboot");
+        Assert.Equal(RebootStatus.Completed, RebootTracker.Evaluate(state, afterBoot.AddHours(1), out _));
+        Assert.False(RebootTracker.IsRestorePending(state, timer));
+    }
+
+    [Test]
+    public void LegacyFullRestorePending_StaysAnUndoAfterMigration()
+    {
+        var state = JsonAppStateStore.Deserialize("""
+            {"SchemaVersion":1,"PendingRebootSinceUtc":"2026-01-01T09:00:00Z","PendingRebootTweakIds":["cpu.globaltimer"]}
+            """);
+        var boot = new DateTime(2026, 1, 1, 8, 0, 0, DateTimeKind.Utc);
+        Assert.False(AppStateRecorder.HealPresetSwitchRebootFlags(state, Array.Empty<string>(), boot));
+        Assert.Equal(AppState.CurrentSchemaVersion, state.SchemaVersion);
+        Assert.True(RebootTracker.IsRestorePending(state, GlobalTimerResolutionTweak.TweakId));
+        Assert.False(RebootTracker.IsApplyPending(state, GlobalTimerResolutionTweak.TweakId));
+    }
+
+    [Test]
+    public void LegacyPartialRestorePending_StaysVisibleWithPresetStillSet()
+    {
+        var boot = new DateTime(2026, 1, 1, 8, 0, 0, DateTimeKind.Utc);
+        var state = new AppState
+        {
+            LastAppliedPreset = UserPreset.Competitive,
+            LastAppliedUtc = boot.AddMinutes(5),
+            PendingRebootSinceUtc = boot.AddMinutes(10),
+            PendingRebootTweakIds = { GlobalTimerResolutionTweak.TweakId },
+        };
+
+        Assert.False(AppStateRecorder.HealPresetSwitchRebootFlags(state, new[] { "unrestored" }, boot));
+        Assert.True(RebootTracker.IsRestorePending(state, GlobalTimerResolutionTweak.TweakId));
+        Assert.Equal(RebootStatus.Pending, RebootTracker.Evaluate(state, boot, out _));
+    }
+
+    [Test]
+    public void DeferredRevert_ExpiresWhenARestartOccursWithinTwoMinutes()
+    {
+        var boot = new DateTime(2026, 1, 1, 8, 0, 0, DateTimeKind.Utc);
+        var state = new AppState();
+        var report = new RunReport();
+        report.Results.Add(new TweakResult(GlobalTimerResolutionTweak.TweakId, TweakOutcome.Reverted, "ok", rebootRequired: true));
+        AppStateRecorder.RecordApply(state, report, UserPreset.Balanced, null, new TweakOptions(), boot.AddSeconds(30), boot);
+        Assert.Equal(1, state.DeferredRevertTweakIds.Count);
+
+        RebootTracker.Evaluate(state, boot.AddMinutes(1), out _);
+        Assert.Equal(0, state.DeferredRevertTweakIds.Count);
+    }
+
+    [Test]
+    public void QuickApply_RecordsRebootWithoutChangingTheLastPreset()
+    {
+        var boot = new DateTime(2026, 1, 1, 8, 0, 0, DateTimeKind.Utc);
+        var state = new AppState { LastAppliedPreset = UserPreset.Cool, LastAppliedUtc = boot.AddMinutes(5) };
+        var report = new RunReport();
+        report.Results.Add(new TweakResult(GlobalTimerResolutionTweak.TweakId, TweakOutcome.Applied, "ok", rebootRequired: true));
+        AppStateRecorder.RecordQuickApply(state, report, new TweakOptions(), boot.AddMinutes(15), boot);
+        Assert.True(RebootTracker.IsApplyPending(state, GlobalTimerResolutionTweak.TweakId));
+        Assert.Equal<UserPreset?>(UserPreset.Cool, state.LastAppliedPreset);
+        Assert.Equal<DateTime?>(boot.AddMinutes(5), state.LastAppliedUtc);
+    }
+
     // ------------------------------------------------------------------ 3. X/Y counter per preset
 
     [Test]
@@ -313,7 +420,7 @@ public sealed class RebootPersistenceTests
         Assert.True(p2.CleanupTasks > 0 && p2.Total + p2.CleanupTasks == esports.Count(p => p.Selected), "stateless cleanup tasks not counted in X/Y");
 
         // Fully optimized Esports: nothing to run, reboot-bound items awaiting a reboot are shown as such.
-        var p3 = PresetProgress.Compute(esports, _ => true, id => id == HagsOffTweak.TweakId);
+        var p3 = PresetProgress.Compute(esports, _ => true, id => id == GlobalTimerResolutionTweak.TweakId);
         Assert.True(p3.IsComplete && p3.PendingNeedingReboot == 0, "complete");
         Assert.True(p3.Summary.StartsWith($"Tất cả {p3.Total} mục đã tối ưu · 0 mục cần chạy", StringComparison.Ordinal), p3.Summary);
         Assert.Equal(1, p3.AwaitingReboot);
@@ -336,10 +443,10 @@ public sealed class RebootPersistenceTests
         Assert.True(e.ApplicableCount > e.OptimizedCount, "Esports X < Y");
         Assert.Equal(PresetProgress.FromSnapshot(snap, esports).Total, e.ApplicableCount, "same source as the status chip");
 
-        Assert.Equal("1 ms (chưa bật Gaming Boost)", DiagnosticComparer.FormatTimer(snap));
-        Assert.Equal("0.5 ms (Gaming Boost ĐANG BẬT)", DiagnosticComparer.FormatTimer(snap with { TimerResolutionMs = 0.5, BoostActive = true, BoostTimerHeld = true }));
-        var row = DiagnosticComparer.Compare(snap, snap with { TimerResolutionMs = 0.5, BoostActive = true, BoostTimerHeld = true }).Single(r => r.Key == "timer");
-        Assert.Equal("0.5 ms (Gaming Boost ĐANG BẬT)", row.AfterText);
+        Assert.Equal("1 ms", DiagnosticComparer.FormatTimer(snap));
+        Assert.Equal("0.5 ms", DiagnosticComparer.FormatTimer(snap with { TimerResolutionMs = 0.5, BoostActive = true }));
+        var row = DiagnosticComparer.Compare(snap, snap with { TimerResolutionMs = 0.5, BoostActive = true }).Single(r => r.Key == "timer");
+        Assert.Equal("0.5 ms", row.AfterText);
     }
 
     [Test]

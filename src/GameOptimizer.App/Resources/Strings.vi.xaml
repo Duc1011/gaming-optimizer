@@ -18,17 +18,17 @@
 
     <sys:String x:Key="Str.Health.VbsTitle">VBS / MEMORY INTEGRITY · CHỈ CHẨN ĐOÁN</sys:String>
     <sys:String x:Key="Str.Health.HagsTitle">HAGS &amp; VRAM GPU</sys:String>
-    <sys:String x:Key="Str.Health.HogsTitle">ỨNG DỤNG NỀN NGỐN GPU / RAM</sys:String>
+    <sys:String x:Key="Str.Health.HogsTitle">BỘ NHỚ ỨNG DỤNG NỀN</sys:String>
 
     <sys:String x:Key="Str.Preset.Title">CHẾ ĐỘ TỐI ƯU</sys:String>
     <sys:String x:Key="Str.Preset.Cool">Siêu mát</sys:String>
-    <sys:String x:Key="Str.Preset.CoolTip">Siêu mát: máy mát và êm nhất. Giữ các mục an toàn của Cân bằng, tắt Turbo Boost CPU khi cắm sạc (laptop) và tự hoàn tác các mục làm nóng máy đã áp dụng trước đó. Đổi lại game nặng CPU có thể giảm FPS.</sys:String>
+    <sys:String x:Key="Str.Preset.CoolTip">Siêu mát = Cân bằng + tắt Turbo Boost CPU khi cắm sạc (laptop): máy mát và êm nhất, game nặng CPU có thể giảm FPS. Tự gỡ các mục chỉ dành cho Esports — không cần khởi động lại.</sys:String>
     <sys:String x:Key="Str.Preset.Balanced">Cân bằng</sys:String>
-    <sys:String x:Key="Str.Preset.BalancedTip">Cân bằng (Balanced FPS): Tối ưu FPS &amp; 1% Low an toàn tuyệt đối (Windowed Opt, GameDVR Off, VisualFX/DWM Off, Background Bloat Off, Shader Cache, Power Plan chuẩn kiến trúc CPU).</sys:String>
+    <sys:String x:Key="Str.Preset.BalancedTip">Cân bằng tinh chỉnh Windows, gồm GameDVR, hiệu ứng giao diện và MMCSS. Khi chuyển từ Siêu mát, app trả chế độ Turbo Boost về giá trị gốc.</sys:String>
     <sys:String x:Key="Str.Preset.Competitive">Esports</sys:String>
-    <sys:String x:Key="Str.Preset.CompetitiveTip">Esports (Max FPS): Tối ưu triệt để FPS &amp; 1% Low (thêm Core Unparking cho desktop phù hợp, Win11 Global Timer, GPU Power Max Perf / AMD ULPS Off, tự động tắt HAGS nếu GPU ≤8 GB không có DLSS FG).</sys:String>
+    <sys:String x:Key="Str.Preset.CompetitiveTip">Esports thêm các mục hiệu năng theo phần cứng, gồm power plan, PCIe ASPM và AMD ULPS. Hồ sơ theo game được quản lý trong NVIDIA App.</sys:String>
     <sys:String x:Key="Str.Preset.Custom">Tùy chỉnh</sys:String>
-    <sys:String x:Key="Str.Preset.CustomTip">Tùy chỉnh (Custom): Cho phép bật/tắt chi tiết từng mục, bao gồm HAGS (kèm cảnh báo VRAM/OBS), MPO, và nhóm Mạng / Ping (không tăng FPS) tách biệt rõ ràng.</sys:String>
+    <sys:String x:Key="Str.Preset.CustomTip">Tùy chỉnh: chọn từng mục để áp dụng. Với HAGS, chọn một trạng thái rồi đo lại game sau khi khởi động lại.</sys:String>
     <sys:String x:Key="Str.Button.OptimizeBottom">1 CHẠM</sys:String>
     <sys:String x:Key="Str.Button.DryRun">Xem trước (Dry-Run)</sys:String>
     <sys:String x:Key="Str.Button.RestoreBig">↺  Khôi phục mặc định (hoàn tác 1 chạm)</sys:String>
@@ -55,12 +55,12 @@
     <sys:String x:Key="Str.Tray.Exit">Thoát hẳn (dừng Gaming Boost)</sys:String>
     <sys:String x:Key="Str.Tray.HintTitle">Vẫn đang chạy dưới khay</sys:String>
     <sys:String x:Key="Str.Tray.HintText">Gaming Boost tiếp tục hoạt động. Bấm icon để mở lại; chuột phải → Thoát hẳn để tắt.</sys:String>
-    <sys:String x:Key="Str.Tools.AutoBoostTip">Lưu trong state.json. Gaming Boost chạy khi app đang mở hoặc chạy ngầm dưới khay; Thoát hẳn thì Boost dừng và tự nhả timer.</sys:String>
-    <sys:String x:Key="Str.Tools.BoostHint">Timer 0.5 ms (chỉ khi cắm sạc) + tự dọn Standby + ưu tiên CPU game &amp; hạ ứng dụng nền. Tắt là khôi phục ngay.</sys:String>
-    <sys:String x:Key="Str.Tools.ProcessBoost">Tăng ưu tiên CPU game (không inject DLL, an toàn Anti-Cheat)</sys:String>
-    <sys:String x:Key="Str.Tools.ProcessBoostTip">Tự nhận diện game đang chơi toàn màn hình, đặt mức ưu tiên HIGH và tắt EcoQoS. Tuyệt đối không inject DLL, không chạm tiến trình hệ thống/Anti-Cheat.</sys:String>
+    <sys:String x:Key="Str.Tools.AutoBoostTip">Gaming Boost theo dõi khi app đang mở hoặc ở khay hệ thống. Thoát hẳn sẽ dừng theo dõi và khôi phục thiết lập tiến trình.</sys:String>
+    <sys:String x:Key="Str.Tools.BoostHint">Ưu tiên game ở cửa sổ trước và giảm tranh CPU từ ứng dụng nền đang hoạt động.</sys:String>
+    <sys:String x:Key="Str.Tools.ProcessBoost">Tăng ưu tiên CPU cho game đang chơi</sys:String>
+    <sys:String x:Key="Str.Tools.ProcessBoostTip">Khi cắm sạc, nâng tiến trình game từ Normal lên Above Normal. Khôi phục khi rời cửa sổ game hoặc tắt công cụ.</sys:String>
     <sys:String x:Key="Str.Tools.BgThrottle">Hạ ưu tiên ứng dụng nền ngốn tài nguyên khi chơi game</sys:String>
-    <sys:String x:Key="Str.Tools.BgThrottleTip">Hạ trình duyệt, overlay, ứng dụng nền nặng xuống BELOW_NORMAL + EcoQoS khi bạn đang trong game và khôi phục ngay khi thoát game.</sys:String>
+    <sys:String x:Key="Str.Tools.BgThrottleTip">Đo tải CPU của các ứng dụng nền phổ biến khi game ở cửa sổ trước. App chỉ hạ ưu tiên khi tiến trình đó đang dùng CPU đáng kể.</sys:String>
     <sys:String x:Key="Str.Tools.Purge">Dọn RAM Standby</sys:String>
     <sys:String x:Key="Str.Tools.NetworkSection">MẠNG / PING (KHÔNG TĂNG FPS)</sys:String>
     <sys:String x:Key="Str.Tools.Flush">Flush DNS / ARP</sys:String>
@@ -71,6 +71,8 @@
     <sys:String x:Key="Str.GamePref.Add">+ Thêm Game (.exe)</sys:String>
     <sys:String x:Key="Str.GamePref.Apply">Áp dụng GPU</sys:String>
     <sys:String x:Key="Str.GamePref.Empty">Chưa chọn game — bấm "+ Thêm Game (.exe)" để khóa game chạy GPU rời (đặc biệt hiệu quả trên Laptop Optimus / 2 GPU).</sys:String>
+    <sys:String x:Key="Str.GamePref.FrameTimeGuide">Đo FPS và 1% low</sys:String>
+    <sys:String x:Key="Str.GamePref.BenchmarkGuide">Dùng CapFrameX hoặc PresentMon đo đúng tệp .exe của game. So FPS trung bình và 1% low qua cùng một đoạn chơi, sau khi máy ổn định nhiệt.</sys:String>
 
     <sys:String x:Key="Str.Tweaks.Title">HẠNG MỤC TỐI ƯU</sys:String>
     <sys:String x:Key="Str.Tweaks.CustomHint">Chọn "Tùy chỉnh" để bật/tắt từng mục · Nhóm Mạng / Ping (không tăng FPS) tách riêng ở cuối.</sys:String>

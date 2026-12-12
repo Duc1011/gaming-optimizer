@@ -287,6 +287,13 @@ public sealed class BackgroundBloatTweak : RegistryTweakBase
                 continue;
             }
 
+            if (!HasCapturedRegistryTarget(context, t))
+            {
+                denied.Add(t.Display);
+                context.Log.Write(new LogEntry(DateTime.Now, LogLevel.Warning, $"Bỏ qua khóa chưa sao lưu: {t.Display}", Id));
+                continue;
+            }
+
             pending.Add((t, current));
         }
 

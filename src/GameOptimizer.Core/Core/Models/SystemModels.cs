@@ -18,7 +18,7 @@ public sealed record ForegroundProcessInfo(
     bool IsFullscreen,
     long WorkingSetMb);
 
-public sealed record ProcessSnapshot(int ProcessId, string ProcessName, long WorkingSetMb);
+public sealed record BackgroundCpuSample(int ProcessId, string ProcessName, long? Identity = null, long? CpuTicks = null);
 
 public sealed record SystemLoadInfo(
     int BackgroundProcessCount,
@@ -149,9 +149,6 @@ public sealed record DiagnosticSnapshot
 
     /// <summary>Why GPU telemetry is missing (no NVIDIA GPU, on battery so the dGPU is not woken, nvidia-smi absent).</summary>
     public string GpuNote { get; init; } = string.Empty;
-
-    /// <summary>True when Gaming Boost was holding the 0.5 ms timer request at capture time.</summary>
-    public bool BoostTimerHeld { get; init; }
 
     /// <summary>
     /// IsOptimal of every supported, non-stateless tweak at capture time (keyed by tweak id). Lets the UI recount

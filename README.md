@@ -12,28 +12,44 @@ Defender / Firewall / Core Isolation / TPM / Secure Boot / Pagefile / dịch v�
 
 1. Mở `GameOptimizer.exe` (Windows sẽ hỏi quyền Administrator).
 2. App tự nhận diện CPU (Intel Hybrid / Ryzen X3D…), GPU, RAM, SSD/HDD, Desktop/Laptop (cắm sạc hay pin), Windows và card mạng đang dùng.
-3. Chọn chế độ **An toàn**, **Esports** hoặc **Tùy chỉnh**.
+3. Chọn chế độ **Siêu mát**, **Cân bằng**, **Esports** hoặc **Tùy chỉnh**.
 4. Bấm **Xem trước** để xem chính xác từng giá trị sẽ đổi (cũ → mới), chưa ghi gì vào máy.
 5. Bấm **TỐI ƯU 1 CHẠM**. Bảng **Trước / Sau** và **Nhật ký thời gian thực** cho thấy tool vừa làm gì.
 6. Muốn trả máy về như cũ: bấm **Khôi phục mặc định**.
 
-**Công cụ nhanh:** Gaming Boost (timer 0.5 ms + tự dọn Standby khi RAM trống thấp, tắt là nhả ngay), Dọn RAM Standby,
+**Công cụ nhanh:** Gaming Boost (điều phối CPU theo tải trong phiên chơi), Dọn RAM Standby,
 Flush DNS/ARP, đổi DNS nhanh (Cloudflare / Google / Tự động).
 
 ---
 
 ## 4 chế độ
 
-| Chế độ | Mục tiêu | Chạy gì | Tự hoàn tác khi chuyển sang |
-|---|---|---|---|
-| **Siêu mát** | Máy mát, quạt êm nhất | Các mục an toàn của Cân bằng + tắt Turbo Boost CPU khi cắm sạc (laptop) | Các mục làm nóng máy app đã áp dụng: High/Ultimate Performance + overlay, Core Unparking, Power Throttling Off, Timer 0.5 ms toàn cục, GPU Max Performance, ULPS Off, PCIe ASPM Off |
-| **Cân bằng** | FPS ổn định, an toàn | Các mục an toàn (bảng dưới, cột Cân bằng) | Tắt Turbo Boost (bật lại Boost) |
-| **Esports** | FPS cao nhất | Cân bằng + các mục cột Esports | Tắt Turbo Boost (bật lại Boost) |
-| **Tùy chỉnh** | Tự chọn từng mục | Đúng các mục bạn tick | Không tự hoàn tác gì |
+Siêu mát, Cân bằng và Esports là **một bậc thang thống nhất**: dù đi từ chế độ nào tới, máy luôn về **đúng một trạng thái** của chế độ đó. Test kiểm điều này với mọi đường chuyển trên 6 cấu hình phần cứng.
 
-Hoàn tác khi đổi chế độ dùng đúng bản sao lưu, nên giá trị trả về là giá trị gốc của máy, không phải giá trị đoán.
-Xem trước (Dry-Run) liệt kê cả các mục sẽ được hoàn tác. Khi một chế độ còn mục cần hoàn tác, chip trạng thái hiện
-"Cần hoàn tác N mục", không hiện "Đã tối ưu". Game nặng CPU có thể giảm FPS ở chế độ Siêu mát.
+| Chế độ | Mục tiêu | Chạy gì | Khi chuyển sang chế độ này, tự gỡ |
+|---|---|---|---|
+| **Siêu mát** | Máy mát, quạt êm nhất | Cân bằng (bỏ mục làm nóng máy) + tắt Turbo Boost CPU khi cắm sạc (laptop) | Mọi mục chỉ dành cho Esports |
+| **Cân bằng** | FPS ổn định, an toàn | Các mục an toàn (cột Cân bằng bên dưới) | Mọi mục chỉ dành cho Esports + Turbo Boost được bật lại |
+| **Esports** | FPS cao nhất | Cân bằng + các mục cột Esports | Turbo Boost được bật lại |
+| **Tùy chỉnh** | Tự chọn từng mục | Đúng các mục bạn tick | Không tự gỡ gì |
+
+Mục nào chỉ dành cho Esports thì **tùy phần cứng**, nên app tính theo máy của bạn chứ không dùng danh sách cố định. Ví dụ:
+- Power Plan là mục của Cân bằng trên desktop, nhưng là mục Esports trên laptop.
+- Shader Cache của card AMD chỉ có ở Esports.
+- HAGS bật hoặc tắt theo lựa chọn trong Tùy chỉnh. Nếu bản cũ đã đổi HAGS trong Esports, dùng **Khôi phục mặc định** để trả lại giá trị trong bản sao lưu.
+
+Khi đổi preset, app dọn bản sao power plan mà nó đã ghi GUID trong bản sao lưu. Power plan do người dùng tạo và bản sao từ các phiên bản chưa lưu GUID được giữ lại.
+
+**Khi nào phải khởi động lại**
+- **Hạ chế độ** (Esports → Cân bằng / Siêu mát): **không bao giờ** yêu cầu khởi động lại.
+  - Mục cần khởi động lại (Timer 0.5 ms, Power Throttling, ULPS…) được trả giá trị gốc ngay, và tự hết hiệu lực ở lần khởi động lại máy tự nhiên kế tiếp.
+  - Nếu bạn lên rồi xuống lại trước khi khởi động lại, mục đó chưa từng có hiệu lực, nên cũng không còn gì phải chờ.
+- **Lên Esports**: chỉ yêu cầu khởi động lại cho những mục **chưa có hiệu lực**.
+  - Nếu vừa hạ xuống rồi quay lại Esports trong cùng phiên, các mục đó vẫn đang chạy nên không cần khởi động lại.
+  - Sau một lần khởi động lại, lên Esports sẽ cần khởi động lại như bình thường.
+- **Khôi phục mặc định**: yêu cầu khởi động lại cho cả những mục đã gỡ khi hạ chế độ mà chưa khởi động lại, vì chúng vẫn đang chạy. Như vậy mới về gốc 100%.
+
+Mọi thao tác gỡ khi đổi chế độ đều dùng đúng bản sao lưu, nên giá trị trả về là giá trị gốc của máy, không phải giá trị đoán. Xem trước (Dry-Run) cũng liệt kê các mục sẽ được gỡ. Khi một chế độ còn mục cần gỡ, chip trạng thái hiện "Cần hoàn tác N mục" thay vì "Đã tối ưu". Game nặng CPU có thể giảm FPS ở chế độ Siêu mát.
 
 ## Các hạng mục tối ưu
 
@@ -47,15 +63,15 @@ Xem trước (Dry-Run) liệt kê cả các mục sẽ được hoàn tác. Khi 
 | CPU | Timer Resolution toàn cục (Win11 22621+, không chạy pin) |  | ✓ | ✓ | ✓ |
 | GPU | Tắt GameDVR / ghi hình nền (bộ khóa giống Win11Debloat / Atlas) | ✓ | ✓ | ✓ |  |
 | GPU | Optimizations for windowed games (flip-model, Microsoft) | ✓ | ✓ | ✓ |  |
-| GPU | Mở rộng Shader Cache NVIDIA/AMD (giảm giật biên dịch shader, không tăng FPS TB) | ✓ | ✓ | ✓ |  |
-| GPU | Ép GPU rời cho từng game (máy 2 GPU) | ✓ | ✓ | ✓ |  |
-| GPU | NVIDIA "Prefer maximum performance" (Desktop) / Tắt AMD ULPS (Desktop) |  | ✓ | ✓ | ULPS |
-| GPU | Tắt HAGS khi VRAM ≤ 8 GB và không dùng DLSS Frame Generation |  | ✓ | ✓ | ✓ |
-| GPU | Bật HAGS (chỉ khi cần DLSS Frame Generation) |  |  | ✓ | ✓ |
+| GPU | Mở rộng Shader Cache AMD |  | ✓ | ✓ | ✓ |
+| GPU | Shader Cache và chế độ nguồn NVIDIA |  |  | ✓ |  |
+| GPU | Chọn GPU rời cho từng game qua Windows |  |  | ✓ |  |
+| GPU | Tắt AMD ULPS (Desktop) |  | ✓ | ✓ | ✓ |
+| GPU | Bật hoặc tắt HAGS để đo A/B và kiểm tra tương thích |  |  | ✓ | ✓ |
 | GPU | Tắt PCIe ASPM khi cắm sạc |  | ✓ | ✓ |  |
 | GPU | Tắt MPO (OverlayTestMode = 5, giống WinUtil) / MSI Mode |  |  | ✓ | ✓ |
-| RAM | MMCSS: SystemResponsiveness = 10 (mức thấp nhất Windows tôn trọng, giống Atlas) | ✓ | ✓ | ✓ | ✓ |
-| RAM | Dọn Standby Memory (theo ngưỡng; Gaming Boost dọn khi chạy) |  |  | ✓ |  |
+| RAM | MMCSS: `SystemResponsiveness = 10`, lớp `Games` ở mức `High` | ✓ | ✓ | ✓ | ✓ |
+| RAM | Dọn Standby Memory theo yêu cầu |  |  | ✓ |  |
 | Hệ thống | Giảm hiệu ứng: trong suốt, hoạt ảnh cửa sổ/taskbar, Aero Peek (giữ ClearType) | ✓ | ✓ | ✓ |  |
 | Hệ thống | Tắt app nền UWP, Search Highlights, gợi ý, Widgets | ✓ | ✓ | ✓ |  |
 | Hệ thống | Đảm bảo TRIM / Dọn file tạm > 24 giờ | ✓ | ✓ | ✓ |  |
@@ -67,10 +83,15 @@ Nhiều mục còn bị giới hạn theo phần cứng (Desktop/Laptop, đang c
 **Nhận diện phần cứng ảnh hưởng tới lựa chọn (có nguồn kiểm chứng):**
 - Intel Hybrid (P/E-core) giữ **Balanced**: chỉ ở Balanced Windows mới đẩy cửa sổ đang chơi lên P-core (AnandTech).
 - Ryzen X3D hai CCD giữ **Balanced** + Game Bar: AMD khuyến nghị, High Performance làm core parking không hoạt động.
-- HAGS gần như không tăng FPS nhưng là điều kiện bắt buộc của DLSS Frame Generation; GPU ≤ 8 GB VRAM không dùng FG → đề xuất tắt.
-- VBS / Memory Integrity chỉ được **chẩn đoán**, không bao giờ tự tắt (benchmark công khai: thường 0–10%, TB ~5%; FACEIT / Vanguard có thể yêu cầu).
+- Đo HAGS theo game và khởi động lại sau mỗi lần đổi. Xem yêu cầu của công nghệ Frame Generation đang dùng. [Microsoft DirectX](https://devblogs.microsoft.com/directx/hardware-accelerated-gpu-scheduling/)
+- Thẻ VBS / Memory Integrity hiển thị trạng thái bảo mật của Windows.
 
 Rê chuột lên từng hạng mục trong app để xem chính xác registry key / API mà nó sửa.
+
+## Đo Where Winds Meet
+
+1. Duy trì cùng hồ sơ NVIDIA, độ phân giải và cấu hình trong game cho cả hai lượt. Gaming Boost nhận `wwm.exe` cả ở chế độ cửa sổ hoặc không viền. Khi cắm sạc, công cụ có thể nâng game từ `Normal` lên `Above Normal`. Tùy chọn giảm ưu tiên nền chỉ tác động tiến trình đã đo dùng ít nhất một phần tư công suất của một CPU logic trong khoảng lấy mẫu. Hai tùy chọn có thể thử riêng. [Microsoft Learn](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities)
+2. Dùng CapFrameX hoặc PresentMon, lọc `wwm.exe` và ghi các cặp A/B trên cùng đường đi sau khi tải xong shader và ổn định nhiệt. So FPS trung bình và 1% low giữa các lượt cùng chế độ hiển thị. Theo dõi cả frametime và GPU Busy để chọn mục cần thử. [PresentMon](https://github.com/GameTechDev/PresentMon/blob/main/README-CaptureApplication.md)
 
 ---
 
@@ -160,8 +181,7 @@ dotnet publish src\GameOptimizer.App -c Release -r win-x64 -o dist
 
 `%ProgramData%\GameOptimizer\state.json` giữ những gì cần còn nguyên sau khi tắt app hoặc khởi động lại máy:
 
-- **Danh sách game `.exe` do bạn thêm** cho mục ép GPU rời. Chỉ những game này mới được Gaming Boost nâng lên
-  High priority (trình duyệt, OBS, Blender, launcher… luôn bị loại kể cả khi lỡ thêm).
+- **Danh sách game `.exe` do bạn thêm** dùng cho mục ép GPU rời và nhận diện game trong Gaming Boost. Tùy chọn ưu tiên CPU mặc định tắt. Khi bật, app chỉ thử đổi từ `Normal` sang `Above Normal` nếu game ở cửa sổ trước và máy cắm sạc. Windows có thể từ chối thao tác với một số game.
   Khi mở app, các `.exe` đã có `GpuPreference=2;` trong `HKCU\Software\Microsoft\DirectX\UserGpuPreferences` cũng được
   hiển thị, nhưng chỉ để xem, không được Boost. Việc đọc registry và kiểm tra file tồn tại chạy nền, không làm khựng giao diện.
 - **Danh sách loại trừ:** bấm × trên một chip thì đường dẫn được ghi vào `ExcludedGameExecutablePaths`, nên chip không tự
@@ -212,7 +232,7 @@ Mỗi hạng mục cài đặt `ITweak`: `Id`, `Name`, `Category`, `RiskLevel`, 
 `TechnicalDetail`, `IsSupported(profile)`, `GetCurrentState`, `CaptureSnapshot`, `Apply(dryRun)`, `Revert(snapshot)`, `Verify`.
 Các phương thức nhận `TweakContext` (service hệ thống + phần cứng + preset + log) để tweak không giữ trạng thái và test được bằng fake.
 
-**Unit tests** (36 test) bao gồm: chọn tweak theo phần cứng (Laptop pin/AC, Desktop, X3D, Hybrid, HDD/SSD, Wi-Fi/Ethernet,
+**Unit tests** bao gồm: chọn tweak theo phần cứng (Laptop pin/AC, Desktop, X3D, Hybrid, HDD/SSD, Wi-Fi/Ethernet,
 NVIDIA/AMD/iGPU, Windows build), Dry-Run không ghi gì (kể cả khi tweak cố tình ghi), Apply → Restore trả registry/power/network
 về **đúng từng byte** như ban đầu, tối ưu nhiều lần vẫn khôi phục đúng, snapshot được ghi xuống đĩa trước khi sửa, file sao lưu hỏng
 thì từ chối chạy, và quét mã nguồn theo danh sách cấm.

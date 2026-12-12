@@ -15,6 +15,10 @@ public static class PowerGuids
     /// <summary>Ultimate Performance template (hidden; created via duplicate, Windows 10 1803+).</summary>
     public static readonly Guid UltimatePerformance = new("e9a42b02-d5df-448d-aa00-03f14749eb61");
 
+    // Optimizer-owned destination GUIDs, independent of the Windows template GUIDs above.
+    public static readonly Guid AppHighPerformance = new("336e4d54-062a-4ba9-989f-581486b4ca70");
+    public static readonly Guid AppUltimatePerformance = new("3c8ebe40-a640-4521-a5a4-ea80852c85d2");
+
     /// <summary>Windows 10/11 Modern Standby Power Overlay: Better Battery.</summary>
     public static readonly Guid OverlayBetterBattery = new("961cc777-2547-4f9d-8174-7d86181b8a7a");
 
@@ -72,6 +76,9 @@ public static class NativeConstants
 /// <summary>NVIDIA NVAPI Driver Settings (DRS) constants from NvApiDriverSettings.h.</summary>
 public static class NvApiConstants
 {
+    // NvApiDriverSettings.h: FRL_FPS_ID.
+    public const uint FrameRateLimiterId = 0x10835002;
+
     /// <summary>Power Management Mode (PREFERRED_PSTATE_ID).</summary>
     public const uint PreferredPStateId = 0x1057EB71;
 

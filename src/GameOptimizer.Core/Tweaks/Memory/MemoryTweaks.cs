@@ -20,10 +20,7 @@ public sealed class MmcssTweak : RegistryTweakBase
     {
         // 10 is the lowest value Windows honors; 0 is treated as 20 on Windows 10/11 (AI.md §4).
         new RegistryTarget(RegHive.LocalMachine, RegistryPaths.MultimediaSystemProfile, RegistryPaths.SystemResponsiveness, RegValue.DWord(10)),
-        new RegistryTarget(RegHive.LocalMachine, RegistryPaths.MmcssGamesTask, RegistryPaths.GpuPriority, RegValue.DWord(8)),
-        new RegistryTarget(RegHive.LocalMachine, RegistryPaths.MmcssGamesTask, RegistryPaths.Priority, RegValue.DWord(6)),
         new RegistryTarget(RegHive.LocalMachine, RegistryPaths.MmcssGamesTask, RegistryPaths.SchedulingCategory, RegValue.Text("High")),
-        new RegistryTarget(RegHive.LocalMachine, RegistryPaths.MmcssGamesTask, RegistryPaths.SfioPriority, RegValue.Text("High")),
     };
 }
 

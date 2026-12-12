@@ -35,57 +35,61 @@ public sealed partial class MainViewModel
     public bool StartWithWindows
     {
         get => _startWithWindows;
-        set
-        {
-            if (value == _startWithWindows || _changingStartWithWindows)
-            {
-                return;
-            }
+        set => _ = SetStartWithWindowsAsync(value);
+    }
 
-            _changingStartWithWindows = true;
-            try
+    private async Task SetStartWithWindowsAsync(bool value)
+    {
+        if (value == _startWithWindows || _changingStartWithWindows || IsBusy)
+        {
+            return;
+        }
+
+        _changingStartWithWindows = true;
+        IsBusy = true;
+        BusyText = "Đang cập nhật tác vụ khởi động cùng Windows…";
+        try
+        {
+            var exe = Environment.ProcessPath;
+            var user = CurrentUserId();
+            var (ok, error) = await Task.Run(() =>
             {
-                var exe = Environment.ProcessPath;
-                string error;
-                bool ok;
                 if (value && string.IsNullOrEmpty(exe))
                 {
-                    ok = false;
-                    error = "không xác định được đường dẫn GameOptimizer.exe.";
-                }
-                else
-                {
-                    ok = value
-                        ? _app.AutoStart.Register(exe!, CurrentUserId(), out error)
-                        : _app.AutoStart.Unregister(out error);
+                    return (false, "không xác định được đường dẫn GameOptimizer.exe.");
                 }
 
-                if (ok)
+                var updated = value ? _app.AutoStart.Register(exe!, user, out var detail) : _app.AutoStart.Unregister(out detail);
+                return (updated, detail);
+            });
+
+            if (ok)
+            {
+                _startWithWindows = value;
+                if (value)
                 {
-                    _startWithWindows = value;
-                    if (value)
-                    {
-                        _app.Log.Success("Đã bật khởi động cùng Windows: app sẽ chạy ngầm dưới khay ~15 giây sau khi đăng nhập (không hiện UAC).");
-                        if (!AutoStartGamingBoost)
-                        {
-                            _app.Log.Info("Gợi ý: bật thêm \"Tự bật Gaming Boost\" để Boost chạy ngay khi app tự khởi động.");
-                        }
-                    }
-                    else
-                    {
-                        _app.Log.Info("Đã tắt khởi động cùng Windows (đã xoá tác vụ trong Task Scheduler).");
-                    }
+                    _app.Log.Success("Đã bật khởi động cùng Windows: app sẽ chạy ngầm dưới khay khoảng 15 giây sau khi đăng nhập.");
                 }
                 else
                 {
-                    _app.Log.Warn($"Không đổi được \"Khởi động cùng Windows\": {error}");
+                    _app.Log.Info("Đã tắt khởi động cùng Windows.");
                 }
             }
-            finally
+            else
             {
-                _changingStartWithWindows = false;
-                OnPropertyChanged(nameof(StartWithWindows));
+                _app.Log.Warn($"Không đổi được \"Khởi động cùng Windows\": {error}");
             }
+        }
+        catch (Exception ex)
+        {
+            _app.Log.Warn($"Không đổi được \"Khởi động cùng Windows\": {ex.Message}");
+        }
+        finally
+        {
+            _changingStartWithWindows = false;
+            IsBusy = false;
+            BusyText = string.Empty;
+            OnPropertyChanged(nameof(StartWithWindows));
         }
     }
 

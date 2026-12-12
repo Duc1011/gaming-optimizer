@@ -75,7 +75,10 @@ public sealed class WiFiFixInteropTests
     [Test]
     public void EsportsAndCoolBothTouchPcieAspm_SoTheNoticeCoversPresetSwitches()
     {
-        Assert.True(PresetRules.ConflictsToUndo(UserPreset.Cool).Contains(PcieAspmTweak.TweakId),
+        using var env = new TestEnvironment(Profiles.RyzenLaptop(onBattery: false));
+        Assert.True(PresetRules.ConflictsToUndo(env.Catalog, env.Profile, UserPreset.Cool).Contains(PcieAspmTweak.TweakId),
             "Siêu mát undoes PCIe ASPM — WiFiFix must be told about it via the notice");
+        Assert.True(PresetRules.ConflictsToUndo(env.Catalog, env.Profile, UserPreset.Balanced).Contains(PcieAspmTweak.TweakId),
+            "Cân bằng undoes it too");
     }
 }

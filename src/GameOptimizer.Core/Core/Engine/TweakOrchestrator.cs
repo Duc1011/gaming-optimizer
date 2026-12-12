@@ -2,6 +2,7 @@ using GameOptimizer.Core.Contracts;
 using GameOptimizer.Core.Localization;
 using GameOptimizer.Core.Models;
 using GameOptimizer.Core.Safety;
+using GameOptimizer.Tweaks.Gpu;
 
 namespace GameOptimizer.Core.Engine;
 
@@ -28,6 +29,7 @@ public sealed class TweakOrchestrator
     private readonly IBackupStore _backup;
     private readonly IRestorePointService? _restorePoint;
     private readonly ILogSink _log;
+    private readonly object _operationLock = new();
 
     public TweakOrchestrator(
         IReadOnlyList<ITweak> catalog,
@@ -68,7 +70,6 @@ public sealed class TweakOrchestrator
             }
 
             var inPreset = PresetRules.InPreset(tweak, tweak.GetMinPreset(profile), preset, customSelection);
-
             plan.Add(new TweakPlanItem(tweak, support.supported, support.reason, inPreset, support.supported && inPreset));
         }
 
@@ -105,7 +106,14 @@ public sealed class TweakOrchestrator
             return Task.FromResult(report);
         }
 
-        return ApplyAsync(profile, preset, plan, new ApplyOptions { DryRun = dryRun, TweakOptions = tweakOptions });
+        var options = new ApplyOptions { DryRun = dryRun, TweakOptions = tweakOptions };
+        return Task.Run(() =>
+        {
+            lock (_operationLock)
+            {
+                return ApplyCore(profile, preset, plan, options, switchPreset: false, progress: null, CancellationToken.None);
+            }
+        });
     }
 
     public RunReport Apply(
@@ -116,15 +124,45 @@ public sealed class TweakOrchestrator
         IProgress<RunProgress>? progress = null,
         CancellationToken cancellationToken = default)
     {
+        lock (_operationLock)
+        {
+            return ApplyCore(profile, preset, plan, options, switchPreset: true, progress, cancellationToken);
+        }
+    }
+
+    private RunReport ApplyCore(
+        HardwareProfile profile,
+        UserPreset preset,
+        IReadOnlyList<TweakPlanItem> plan,
+        ApplyOptions options,
+        bool switchPreset,
+        IProgress<RunProgress>? progress,
+        CancellationToken cancellationToken)
+    {
         var dryRun = options.DryRun;
         var report = new RunReport { DryRun = dryRun };
         var services = dryRun ? _services.AsReadOnly() : _services;
         var context = new TweakContext(profile, services, preset, options.TweakOptions, _log);
         var selected = plan.Where(p => p.Selected).ToList();
+        var title = switchPreset ? TweakTexts.PresetName(preset) : "Công cụ nhanh";
 
         _log.Info(dryRun
-            ? $"▶ XEM TRƯỚC (Dry-Run) — {TweakTexts.PresetName(preset)}, {selected.Count} hạng mục. Không ghi gì vào máy."
-            : $"▶ BẮT ĐẦU TỐI ƯU — {TweakTexts.PresetName(preset)}, {selected.Count} hạng mục.");
+            ? $"▶ XEM TRƯỚC (Dry-Run) — {title}, {selected.Count} hạng mục. Không ghi gì vào máy."
+            : $"▶ BẮT ĐẦU TỐI ƯU — {title}, {selected.Count} hạng mục.");
+
+        if (MarkCancelled(cancellationToken, report))
+        {
+            return report;
+        }
+
+        if (selected.Any(p => p.Tweak.Id == HagsTweak.TweakId) && selected.Any(p => p.Tweak.Id == HagsOffTweak.TweakId))
+        {
+            const string message = "Chỉ chọn một trong hai mục bật hoặc tắt HAGS.";
+            selected.RemoveAll(p => p.Tweak.Id is HagsTweak.TweakId or HagsOffTweak.TweakId);
+            report.Results.Add(new TweakResult(HagsTweak.TweakId, TweakOutcome.Failed, message));
+            report.Results.Add(new TweakResult(HagsOffTweak.TweakId, TweakOutcome.Failed, message));
+            _log.Warn(message);
+        }
 
         BackupDocument? baseline = null;
         if (!dryRun)
@@ -157,14 +195,15 @@ public sealed class TweakOrchestrator
             }
         }
 
-        UndoConflicts(preset, context, baseline, dryRun, report);
+        if (switchPreset)
+        {
+            UndoConflicts(preset, context, baseline, dryRun, report, cancellationToken);
+        }
 
         for (var i = 0; i < selected.Count; i++)
         {
-            if (cancellationToken.IsCancellationRequested)
+            if (report.Cancelled || MarkCancelled(cancellationToken, report))
             {
-                report.Cancelled = true;
-                _log.Warn("Đã hủy theo yêu cầu.");
                 break;
             }
 
@@ -178,14 +217,28 @@ public sealed class TweakOrchestrator
     }
 
     /// <summary>
-    /// Switching preset must really change the machine: Siêu mát reverts heat-adding tweaks the app applied earlier,
-    /// Cân bằng / Esports revert the CPU-boost-off tweak. Reverts use the stored snapshot (exact original values) and
-    /// drop it from the backup, exactly like Restore does for those items. Dry-run only reports them.
+    /// Switching preset must really change the machine (see <see cref="PresetRules"/>): Cân bằng / Siêu mát revert the
+    /// Esports-only items the app applied earlier, Cân bằng / Esports revert the CPU-boost-off tweak. Reverts use the
+    /// stored snapshot (exact original values) and drop it from the backup, exactly like Restore does for those items.
+    /// A reverted reboot-bound item is not a reason to reboot: it stops applying at the next normal restart.
+    /// Dry-run only reports them.
     /// </summary>
-    private void UndoConflicts(UserPreset preset, TweakContext context, BackupDocument? baseline, bool dryRun, RunReport report)
+    private bool MarkCancelled(CancellationToken cancellationToken, RunReport report)
     {
-        var conflicts = PresetRules.ConflictsToUndo(preset);
-        if (conflicts.Count == 0)
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        report.Cancelled = true;
+        _log.Warn("Đã hủy theo yêu cầu.");
+        return true;
+    }
+
+    private void UndoConflicts(UserPreset preset, TweakContext context, BackupDocument? baseline, bool dryRun, RunReport report,
+        CancellationToken cancellationToken)
+    {
+        if (!PresetRules.Ladder.Contains(preset))
         {
             return;
         }
@@ -208,19 +261,31 @@ public sealed class TweakOrchestrator
             return;
         }
 
+        var conflicts = PresetRules.ConflictsToUndo(_catalog, context.Profile, preset);
         var order = known.AppliedOrder.Where(known.Snapshots.ContainsKey).ToList();
         order.AddRange(known.Snapshots.Keys.Where(k => !order.Contains(k)));
         order.Reverse();
-        var reason = preset == UserPreset.Cool
-            ? "làm máy nóng hơn, không dùng ở chế độ Siêu mát"
-            : "giảm FPS, chỉ dùng ở chế độ Siêu mát";
-
         foreach (var id in order.Where(conflicts.Contains))
         {
+            if (MarkCancelled(cancellationToken, report))
+            {
+                return;
+            }
+
             var tweak = _catalog.FirstOrDefault(t => t.Id == id);
             if (tweak is null)
             {
                 continue;
+            }
+
+            var reason = PresetRules.CoolTweaks.Contains(id)
+                ? "giảm FPS, chỉ dùng ở chế độ Siêu mát"
+                : preset == UserPreset.Cool
+                    ? "làm máy nóng hơn, không dùng ở chế độ Siêu mát"
+                    : "chỉ dùng ở chế độ Esports";
+            if (tweak.RequiresReboot)
+            {
+                reason += "; giá trị gốc có hiệu lực ở lần khởi động lại máy tới, không cần khởi động lại ngay";
             }
 
             if (dryRun)
@@ -233,17 +298,21 @@ public sealed class TweakOrchestrator
 
             try
             {
-                var result = tweak.Revert(context, known.Snapshots[id]);
-                if (result.Outcome != TweakOutcome.Failed)
+                var snapshot = known.Snapshots[id].Copy();
+                var result = tweak.Revert(context, snapshot);
+                if (result.Outcome == TweakOutcome.Reverted)
                 {
-                    known.Snapshots.Remove(id);
-                    known.AppliedOrder.Remove(id);
-                    _backup.Save(known);
+                    SaveSnapshot(known, id, null);
                     _log.Success($"Đã hoàn tác {tweak.Name} về giá trị gốc ({reason}).", id);
                     report.Results.Add(new TweakResult(id, TweakOutcome.Reverted, result.Message, result.Changes, tweak.RequiresReboot));
                 }
                 else
                 {
+                    if (snapshot.RestoreProgressChanged)
+                    {
+                        SaveSnapshot(known, id, snapshot);
+                    }
+
                     _log.Error($"{tweak.Name}: không hoàn tác được — {result.Message}", id);
                     report.Results.Add(result);
                 }
@@ -256,84 +325,110 @@ public sealed class TweakOrchestrator
         }
     }
 
-    /// <summary>
-    /// Adds registry values the tweak now targets but the stored snapshot lacks. Values already in the snapshot keep
-    /// their original (pre-optimization) data. Returns true when the snapshot changed.
-    /// </summary>
-    private bool TopUpSnapshot(ITweak tweak, TweakContext context, TweakSnapshot existing)
+    private static TweakSnapshot MergeSnapshot(TweakSnapshot existing, TweakSnapshot fresh)
     {
-        TweakSnapshot? fresh;
-        try
+        var registry = fresh.Registry.Where(entry => !existing.Registry.Any(e => e.Hive == entry.Hive
+            && string.Equals(e.KeyPath, entry.KeyPath, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(e.ValueName, entry.ValueName, StringComparison.OrdinalIgnoreCase))).ToList();
+        var power = fresh.PowerAcValues?.Where(entry => existing.PowerAcValues?.Any(e => e.Scheme == entry.Scheme
+            && e.Subgroup == entry.Subgroup && e.Setting == entry.Setting) != true).ToList();
+        var dns = fresh.Ipv4DnsByAdapter?.Where(entry => existing.Ipv4DnsByAdapter?.Keys
+            .Contains(entry.Key, StringComparer.OrdinalIgnoreCase) != true).ToList();
+        var ownedPowerSchemes = fresh.OwnedPowerSchemeIds?.Where(id => existing.OwnedPowerSchemeIds?.Contains(id) != true).ToList();
+        if (registry.Count == 0 && power is not { Count: > 0 } && dns is not { Count: > 0 }
+            && ownedPowerSchemes is not { Count: > 0 })
         {
-            fresh = tweak.CaptureSnapshot(context);
-        }
-        catch (Exception ex)
-        {
-            _log.Warn($"[{tweak.Id}] Không bổ sung được bản sao lưu: {ex.Message}");
-            return false;
-        }
-
-        if (fresh is null || fresh.Registry.Count == 0)
-        {
-            return false;
+            return existing;
         }
 
-        var added = 0;
-        foreach (var entry in fresh.Registry)
+        return new TweakSnapshot
         {
-            var known = existing.Registry.Any(e => e.Hive == entry.Hive
-                && string.Equals(e.KeyPath, entry.KeyPath, StringComparison.OrdinalIgnoreCase)
-                && string.Equals(e.ValueName, entry.ValueName, StringComparison.OrdinalIgnoreCase));
-            if (!known)
+            TweakId = existing.TweakId,
+            CapturedAtUtc = existing.CapturedAtUtc,
+            Data = existing.Data,
+            Registry = existing.Registry.Concat(registry).ToList(),
+            PowerAcValues = power is { Count: > 0 } ? (existing.PowerAcValues ?? []).Concat(power).ToList() : existing.PowerAcValues,
+            Ipv4DnsByAdapter = dns is { Count: > 0 }
+                ? (existing.Ipv4DnsByAdapter ?? []).Concat(dns).ToDictionary(StringComparer.OrdinalIgnoreCase)
+                : existing.Ipv4DnsByAdapter,
+            OwnedPowerSchemeIds = ownedPowerSchemes is { Count: > 0 }
+                ? (existing.OwnedPowerSchemeIds ?? []).Concat(ownedPowerSchemes).ToList()
+                : existing.OwnedPowerSchemeIds,
+            NvidiaGameSetting = existing.NvidiaGameSetting,
+        };
+    }
+
+    /// <summary>Keeps the in-memory baseline in step with the atomic store when a save fails.</summary>
+    private void SaveSnapshot(BackupDocument baseline, string id, TweakSnapshot? snapshot)
+    {
+        var previous = baseline.Snapshots.GetValueOrDefault(id);
+        var previousOrder = baseline.AppliedOrder.ToList();
+        if (snapshot is null)
+        {
+            baseline.Snapshots.Remove(id);
+            baseline.AppliedOrder.Remove(id);
+        }
+        else
+        {
+            baseline.Snapshots[id] = snapshot;
+            if (previous is null)
             {
-                existing.Registry.Add(entry);
-                added++;
+                baseline.AppliedOrder.Remove(id);
+                baseline.AppliedOrder.Add(id);
             }
         }
 
-        if (added > 0)
+        try
         {
-            _log.Info($"[{tweak.Id}] Bổ sung {added} giá trị mới vào bản sao lưu trước khi ghi (giữ khôi phục đối xứng).");
+            _backup.Save(baseline);
         }
+        catch
+        {
+            if (previous is null)
+            {
+                baseline.Snapshots.Remove(id);
+            }
+            else
+            {
+                baseline.Snapshots[id] = previous;
+            }
 
-        return added > 0;
+            baseline.AppliedOrder = previousOrder;
+            throw;
+        }
     }
 
     private TweakResult ExecuteOne(ITweak tweak, TweakContext context, BackupDocument? baseline, bool dryRun)
     {
-        var addedSnapshot = false;
         try
         {
-            if (!dryRun && baseline is not null && !tweak.IsStateless && !baseline.Snapshots.ContainsKey(tweak.Id))
+            TweakSnapshot? previous = null;
+            var snapshotChanged = false;
+            if (!dryRun && baseline is not null && !tweak.IsStateless)
             {
-                var snapshot = tweak.CaptureSnapshot(context);
-                if (snapshot is not null)
+                var fresh = tweak.CaptureSnapshot(context)
+                    ?? throw new InvalidOperationException("Không lấy được giá trị gốc để sao lưu.");
+                previous = baseline.Snapshots.GetValueOrDefault(tweak.Id);
+                var updated = previous is null ? fresh : MergeSnapshot(previous, fresh);
+                if (!ReferenceEquals(updated, previous))
                 {
-                    baseline.Snapshots[tweak.Id] = snapshot;
-                    baseline.AppliedOrder.Remove(tweak.Id);
-                    baseline.AppliedOrder.Add(tweak.Id);
-                    _backup.Save(baseline); // Persisted BEFORE the first write (crash-safe).
-                    addedSnapshot = true;
+                    SaveSnapshot(baseline, tweak.Id, updated);
+                    snapshotChanged = true;
                 }
-            }
-            else if (!dryRun && baseline is not null && !tweak.IsStateless
-                && baseline.Snapshots.TryGetValue(tweak.Id, out var existing)
-                && TopUpSnapshot(tweak, context, existing))
-            {
-                // The tweak gained targets since its snapshot was taken (app update, new game .exe, new adapter):
-                // capture their pristine values too, BEFORE writing, so Restore stays 100% symmetric.
-                _backup.Save(baseline);
+
+                context = new TweakContext(context.Profile, context.Services, context.Preset, context.Options, context.Log)
+                {
+                    CapturedSnapshot = fresh,
+                    BaselineSnapshot = updated,
+                };
             }
 
             var result = tweak.Apply(context, dryRun);
 
-            // Prevent snapshot pollution (#4 §4.2): if the tweak did not mutate state, remove its
-            // newly captured snapshot so HasBackup stays false and Restore never touches untouched settings.
-            if (addedSnapshot && baseline is not null && result.Outcome is TweakOutcome.AlreadyOptimal or TweakOutcome.Skipped)
+            // A no-op has nothing new to revert, even when an older snapshot already existed.
+            if (snapshotChanged && baseline is not null && result.Outcome is TweakOutcome.AlreadyOptimal or TweakOutcome.Skipped)
             {
-                baseline.Snapshots.Remove(tweak.Id);
-                baseline.AppliedOrder.Remove(tweak.Id);
-                _backup.Save(baseline);
+                SaveSnapshot(baseline, tweak.Id, previous);
             }
 
             if (!dryRun && result.Outcome == TweakOutcome.Applied && !tweak.IsStateless)
@@ -379,6 +474,14 @@ public sealed class TweakOrchestrator
 
     public RunReport Restore(HardwareProfile profile, IProgress<RunProgress>? progress = null, TweakOptions? options = null)
     {
+        lock (_operationLock)
+        {
+            return RestoreCore(profile, progress, options);
+        }
+    }
+
+    private RunReport RestoreCore(HardwareProfile profile, IProgress<RunProgress>? progress, TweakOptions? options)
+    {
         var report = new RunReport { IsRestore = true };
         BackupDocument? baseline;
         try
@@ -408,7 +511,7 @@ public sealed class TweakOrchestrator
         for (var i = 0; i < order.Count; i++)
         {
             var id = order[i];
-            var tweak = _catalog.FirstOrDefault(t => t.Id == id);
+            var tweak = _catalog.FirstOrDefault(t => t.Id == id) ?? LegacyNvidiaProfileRestore.Find(id);
             progress?.Report(new RunProgress(i + 1, order.Count, tweak?.Name ?? id));
             if (tweak is null)
             {
@@ -420,7 +523,7 @@ public sealed class TweakOrchestrator
             {
                 var result = tweak.Revert(context, baseline.Snapshots[id]);
                 report.Results.Add(result);
-                if (result.Outcome != TweakOutcome.Failed)
+                if (result.Outcome == TweakOutcome.Reverted)
                 {
                     baseline.Snapshots.Remove(id);
                     baseline.AppliedOrder.Remove(id);
@@ -438,15 +541,23 @@ public sealed class TweakOrchestrator
             }
         }
 
-        if (baseline.Snapshots.Count == 0)
+        try
         {
-            var archived = _backup.Archive();
-            _log.Success($"✔ Đã khôi phục toàn bộ về nguyên trạng. Bản sao lưu được lưu trữ tại {archived}.");
+            if (baseline.Snapshots.Count == 0)
+            {
+                var archived = _backup.Archive();
+                _log.Success($"✔ Đã khôi phục toàn bộ về nguyên trạng. Bản sao lưu được lưu trữ tại {archived}.");
+            }
+            else
+            {
+                _backup.Save(baseline);
+                _log.Warn($"Còn {baseline.Snapshots.Count} hạng mục chưa khôi phục được — giữ trong bản sao lưu để thử lại.");
+            }
         }
-        else
+        catch (Exception ex)
         {
-            _backup.Save(baseline);
-            _log.Warn($"Còn {baseline.Snapshots.Count} hạng mục chưa khôi phục được — giữ trong bản sao lưu để thử lại.");
+            _log.Error($"Không cập nhật được bản sao lưu sau khi khôi phục: {ex.Message}");
+            report.Results.Add(new TweakResult("backup", TweakOutcome.Failed, ex.Message));
         }
 
         return report;

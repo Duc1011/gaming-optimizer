@@ -71,6 +71,16 @@ public static class TweakTexts
             "Đặt NVIDIA Power Management Mode sang Prefer Maximum Performance (qua NVAPI DRS) khi dùng máy bàn cắm sạc — tránh GPU tụt xung đột ngột gây micro-stutter. Lưu ý: tăng điện năng idle nhẹ.",
             "NVIDIA NVAPI DRS Base Profile → PREFERRED_PSTATE_ID (0x1057EB71) = 1 (Prefer Maximum Performance). Chỉ áp dụng máy bàn / AC. Khôi phục: trả về giá trị gốc (mặc định 0x5 Normal)."),
 
+        ["gpu.nvgamefps"] = new(
+            "NVIDIA · Giới hạn FPS theo game",
+            "Áp giới hạn FPS đã chọn cho game trong hồ sơ NVIDIA khi dùng Siêu mát.",
+            "NVAPI DRS → FRL_FPS_ID (0x10835002) trong hồ sơ ứng dụng. Mở lại game để áp dụng. Khôi phục trả lại giá trị hoặc bỏ ghi đè nếu hồ sơ đang kế thừa."),
+
+        ["gpu.nvgamepower"] = new(
+            "NVIDIA · Nguồn hiệu năng cao theo game",
+            "Thử Prefer maximum performance cho game đã chọn khi dùng Esports và máy đang cắm sạc.",
+            "NVAPI DRS → PREFERRED_PSTATE_ID (0x1057EB71) trong hồ sơ ứng dụng. Mở lại game và đo lại FPS/1% low để so sánh."),
+
         ["gpu.amdulps"] = new(
             "Tắt AMD ULPS (giảm tụt xung / giật khung hình)",
             "Tắt Ultra Low Power State trên GPU rời AMD (Desktop/AC) — khắc phục hiện tượng GPU hạ xung sâu khi chuyển cảnh gây tụt 1% Low FPS hoặc khựng hình.",
@@ -82,14 +92,14 @@ public static class TweakTexts
             @"HKCU\Software\Microsoft\DirectX\UserGpuPreferences → <Đường dẫn đầy đủ Game.exe> = ""GpuPreference=2;"" (REG_SZ). Thiết lập chính thức của Windows, an toàn 100%. Khôi phục: xóa hoặc trả giá trị cũ."),
 
         ["gpu.hags"] = new(
-            "Bật HAGS (Chỉ bật nếu dùng DLSS 3/4 Frame Gen)",
-            "Lưu ý: HAGS gần như không tăng FPS (OC3D, Tom's Hardware) nhưng là ĐIỀU KIỆN BẮT BUỘC của DLSS Frame Generation (RTX 40/50). OBS khuyên tắt HAGS nếu gặp lỗi quay/stream và có báo cáo HAGS làm tăng VRAM. Chỉ bật khi bạn cần Frame Generation.",
-            @"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers → HwSchMode = 2. Chỉ hỗ trợ NVIDIA RTX / GTX 16xx, AMD RX 7000/9000, Intel Arc (đã loại AMD RX 5000/6000). Không nằm trong Preset 1-chạm. Cần khởi động lại."),
+            "Bật HAGS",
+            "Thử Hardware-Accelerated GPU Scheduling. Đo frametime trong game sau khi khởi động lại để so với trạng thái trước.",
+            @"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers → HwSchMode = 2. Dành cho chế độ Tùy chỉnh trên GPU và phiên bản Windows phù hợp. Cần khởi động lại."),
 
         ["gpu.hags.off"] = new(
-            "Tắt HAGS (Khuyên dùng cho GPU ≤8 GB VRAM / OBS)",
-            "Tắt Hardware-Accelerated GPU Scheduling trên GPU ít VRAM (≤8 GB) không dùng DLSS Frame Generation — HAGS gần như không tăng FPS, có báo cáo làm tăng VRAM, và OBS khuyên tắt khi gặp lỗi quay/stream. Ngưỡng 8 GB là ngưỡng thận trọng của app, không phải con số Microsoft công bố.",
-            @"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers → HwSchMode = 1 (tắt). Lưu ý: DLSS 3/4 Frame Generation (RTX 40/50) sẽ không bật được khi HAGS tắt. Cần khởi động lại. Khôi phục: trả về giá trị gốc."),
+            "Tắt HAGS",
+            "Thử tắt Hardware-Accelerated GPU Scheduling để so frametime hoặc chẩn đoán lỗi quay màn hình. Kiểm tra yêu cầu HAGS nếu dùng Frame Generation.",
+            @"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers → HwSchMode = 1. Dành cho chế độ Tùy chỉnh. Cần khởi động lại. Khôi phục trả về giá trị gốc."),
 
         ["gpu.pcieaspm"] = new(
             "Tắt tiết kiệm điện PCIe (khi cắm sạc)",
@@ -110,8 +120,8 @@ public static class TweakTexts
 
         ["mem.mmcss"] = new(
             "Tối ưu MMCSS cho game",
-            "Giảm phần CPU giữ lại cho tác vụ nền (20% → 10%) và nâng ưu tiên lớp 'Games' của Multimedia Class Scheduler cho các luồng game / âm thanh có đăng ký MMCSS.",
-            @"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile → SystemResponsiveness = 10. Tasks\Games → GPU Priority = 8, Priority = 6, Scheduling Category = High, SFIO Priority = High. Không đặt 0 (Windows sẽ coi như 20). Cần khởi động lại để MMCSS nạp lại."),
+            "Đặt mức CPU bảo đảm cho tác vụ ưu tiên thấp là 10% và đặt lớp Games ở mức High cho các luồng đăng ký lớp này.",
+            @"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile → SystemResponsiveness = 10. Tasks\Games → Scheduling Category = High. Cần khởi động lại để MMCSS nạp lại."),
 
         ["mem.standby"] = new(
             "Dọn Standby Memory (theo ngưỡng thông minh)",

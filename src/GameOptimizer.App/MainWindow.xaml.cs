@@ -64,11 +64,16 @@ public partial class MainWindow : Window
     }
 
     /// <summary>"Thoát hẳn": really close (stops Gaming Boost, saves state).</summary>
-    public void ExitApp()
+    public bool TryExitApp()
     {
+        if (_viewModel.IsBusy)
+        {
+            return false;
+        }
+
         _exitRequested = true;
-        DisposeViewModelOnce();
         Close();
+        return true;
     }
 
     /// <summary>Windows is logging off / shutting down: never cancel the close, save and release now.</summary>
@@ -88,7 +93,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Releases Gaming Boost (timer resolution) before exit.
+        if (!_exitRequested && _viewModel.IsBusy)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        // Restores Gaming Boost process settings before exit.
         DisposeViewModelOnce();
     }
 

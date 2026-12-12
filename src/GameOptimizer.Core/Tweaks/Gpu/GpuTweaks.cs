@@ -31,8 +31,7 @@ public sealed class GameDvrTweak : RegistryTweakBase
 }
 
 /// <summary>
-/// Enables HAGS (HwSchMode = 2). Demoted to CustomOnly: ~0% raw FPS gain and uses ~0.5–1 GB VRAM;
-/// primarily needed only for NVIDIA DLSS 3/4 Frame Generation on RTX 40/50 (>= 12 GB VRAM).
+/// Enables hardware-accelerated GPU scheduling for an explicit trial (HwSchMode = 2).
 /// </summary>
 public sealed class HagsTweak : RegistryTweakBase
 {
@@ -63,25 +62,16 @@ public sealed class HagsTweak : RegistryTweakBase
 }
 
 /// <summary>
-/// Explicitly disables HAGS (HwSchMode = 1) to recover ~0.5–1 GB VRAM and prevent 1% Low FPS drops
-/// or OBS/VR capture lag on <= 8 GB VRAM GPUs and non-DLSS-FG / legacy AMD GPUs.
-/// Auto-included in Competitive ONLY when !SupportsDlssFrameGen && HagsRiskLowVram.
+/// Disables hardware-accelerated GPU scheduling for an explicit trial (HwSchMode = 1).
 /// </summary>
 public sealed class HagsOffTweak : RegistryTweakBase
 {
     public const string TweakId = "gpu.hags.off";
 
     public HagsOffTweak()
-        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.Competitive, requiresReboot: true)
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Moderate, PresetLevel.CustomOnly, requiresReboot: true)
     {
     }
-
-    public override PresetLevel GetMinPreset(HardwareProfile profile) =>
-        profile.PrimaryGpu is { IsIntegrated: false } gpu
-        && !HardwareRules.SupportsDlssFrameGen(gpu)
-        && HardwareRules.HagsRiskLowVram(profile)
-            ? PresetLevel.Competitive
-            : PresetLevel.CustomOnly;
 
     public override (bool Supported, string Reason) IsSupported(HardwareProfile profile)
     {
@@ -90,17 +80,9 @@ public sealed class HagsOffTweak : RegistryTweakBase
             return No("Hệ điều hành không có tính năng HAGS.");
         }
 
-        if (profile.PrimaryGpu is not { IsIntegrated: false } gpu)
+        if (profile.PrimaryGpu is not { IsIntegrated: false })
         {
             return No("Không phát hiện GPU rời sử dụng HAGS.");
-        }
-
-        // Note: HAGS already being OFF (e.g. after the reboot that applied this tweak) is NOT a reason to
-        // report "unsupported" — the tweak is then simply already optimal, so the preset counter stays stable.
-        var isLegacyAmd = gpu.Vendor == GpuVendor.Amd && !HardwareRules.SupportsHags(gpu);
-        if (!HardwareRules.HagsRiskLowVram(profile) && HardwareRules.SupportsDlssFrameGen(gpu) && !isLegacyAmd)
-        {
-            return No("GPU RTX 40/50 có >8 GB VRAM (hỗ trợ DLSS Frame Gen) — không tự đề xuất tắt HAGS.");
         }
 
         return Ok();
@@ -220,7 +202,6 @@ public sealed class GpuShaderCacheTweak : TweakBase
 
     public override PresetLevel GetMinPreset(HardwareProfile profile) => profile.PrimaryGpu switch
     {
-        { IsIntegrated: false, Vendor: GpuVendor.Nvidia } => PresetLevel.Balanced,
         { IsIntegrated: false, Vendor: GpuVendor.Amd } => PresetLevel.Competitive,
         _ => PresetLevel.CustomOnly,
     };
@@ -555,7 +536,7 @@ public sealed class NvidiaPowerModeTweak : TweakBase
     public const string TweakId = "gpu.nvpower";
 
     public NvidiaPowerModeTweak()
-        : base(TweakId, TweakCategory.Gpu, RiskLevel.Moderate, PresetLevel.Competitive, requiresReboot: false)
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Moderate, PresetLevel.CustomOnly, requiresReboot: false)
     {
     }
 
@@ -757,15 +738,13 @@ public sealed class GameGpuPreferenceTweak : TweakBase
         "b1-Win64-Shipping.exe",
         "Marvel-Win64-Shipping.exe",
         "DeltaForceClient-Win64-Shipping.exe",
+        "wwm.exe",
     };
 
     public GameGpuPreferenceTweak()
-        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.Balanced, requiresReboot: false)
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.CustomOnly, requiresReboot: false)
     {
     }
-
-    public override PresetLevel GetMinPreset(HardwareProfile profile) =>
-        HardwareRules.IsDualGpu(profile) ? PresetLevel.Balanced : PresetLevel.CustomOnly;
 
     public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) =>
         profile.Gpus.Any(g => !g.IsIntegrated)
@@ -1007,6 +986,19 @@ public sealed class GameGpuPreferenceTweak : TweakBase
             return Result(TweakOutcome.Skipped, "Chưa có đường dẫn game (.exe) nào được cấu hình — bỏ qua.");
         }
 
+        var unguardedCount = 0;
+        if (!dryRun && context.CapturedSnapshot is { } saved)
+        {
+            var savedPaths = saved.Registry
+                .Where(entry => entry.Hive == RegHive.CurrentUser
+                    && string.Equals(entry.KeyPath, RegistryPaths.DirectXUserGpuPreferences, StringComparison.OrdinalIgnoreCase))
+                .Select(entry => entry.ValueName)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var capturedPaths = paths.Where(savedPaths.Contains).ToList();
+            unguardedCount = paths.Count - capturedPaths.Count;
+            paths = capturedPaths;
+        }
+
         var registry = context.Services.Registry;
         var pending = new List<(string ExePath, string MergedValue)>();
         var changes = new List<PlannedChange>();
@@ -1029,6 +1021,11 @@ public sealed class GameGpuPreferenceTweak : TweakBase
 
         if (pending.Count == 0)
         {
+            if (unguardedCount > 0)
+            {
+                return Result(TweakOutcome.Skipped, $"Có {unguardedCount} game mới xuất hiện sau khi sao lưu. Áp dụng lại để bao gồm các game này.");
+            }
+
             return Result(TweakOutcome.AlreadyOptimal, $"Tất cả {paths.Count} game đã đặt High Performance GPU.");
         }
 
@@ -1042,7 +1039,13 @@ public sealed class GameGpuPreferenceTweak : TweakBase
             registry.SetValue(RegHive.CurrentUser, RegistryPaths.DirectXUserGpuPreferences, exePath, RegValue.Text(mergedValue));
         }
 
-        return Result(TweakOutcome.Applied, $"Đã gán GPU rời Hiệu năng cao cho {pending.Count} game.", changes);
+        var summary = $"Đã gán GPU rời Hiệu năng cao cho {pending.Count} game.";
+        if (unguardedCount > 0)
+        {
+            summary += $" Có {unguardedCount} game mới xuất hiện sau khi sao lưu. Áp dụng lại để bao gồm các game này.";
+        }
+
+        return Result(TweakOutcome.Applied, summary, changes);
     }
 
     public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)

@@ -124,9 +124,7 @@ public sealed class WindowsNativeSystem : INativeSystem
     public SystemLoadInfo? GetSystemLoad()
     {
         var totalProcs = 0;
-        var hogCount = 0;
-        long hogRamMb = 0;
-        var hogNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var privateMemory = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var proc in Process.GetProcesses())
         {
@@ -134,11 +132,9 @@ public sealed class WindowsNativeSystem : INativeSystem
             {
                 totalProcs++;
                 var name = proc.ProcessName;
-                if (ProcessBoostRules.IsBackgroundHog(name))
+                if (ProcessBoostRules.IsKnownNonGameApp(name) && !ProcessBoostRules.IsProtectedProcess(name))
                 {
-                    hogCount++;
-                    hogRamMb += proc.WorkingSet64 / (1024 * 1024);
-                    hogNames.Add(name);
+                    privateMemory[name] = privateMemory.GetValueOrDefault(name) + proc.PrivateMemorySize64;
                 }
             }
             catch
@@ -151,7 +147,10 @@ public sealed class WindowsNativeSystem : INativeSystem
             }
         }
 
-        return new SystemLoadInfo(totalProcs, hogCount, hogRamMb, hogNames.OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList());
+        const long minPrivateBytes = 256L * 1024 * 1024;
+        var largest = privateMemory.Where(app => app.Value >= minPrivateBytes).OrderByDescending(app => app.Value).ToList();
+        return new SystemLoadInfo(totalProcs, largest.Count, largest.Sum(app => app.Value) / (1024 * 1024),
+            largest.Select(app => app.Key).ToList());
     }
 
     private bool TryQueryMemoryLists(out long standbyPages, out long freePages)

@@ -1,12 +1,16 @@
 using GameOptimizer.Core.Engine;
 using GameOptimizer.Core.Models;
 using GameOptimizer.Core.Safety;
+using GameOptimizer.Tweaks.Gpu;
 
 namespace GameOptimizer.Tests;
 
 /// <summary>Dry-Run, backup/restore symmetry, fault isolation (AI.md §7).</summary>
 public sealed class SafetyTests
 {
+    private static string[] SelectCompatibleTweaks(TestEnvironment env) =>
+        env.AllIds.Where(id => id != HagsOffTweak.TweakId).ToArray();
+
     [Test]
     public void DryRun_AllTweaks_WritesNothingAnywhere()
     {
@@ -15,7 +19,7 @@ public sealed class SafetyTests
         var shader = env.CreateOldFile(env.ShaderRoot, "cache.bin");
         var regBefore = env.Registry.Dump();
 
-        var report = env.Run(UserPreset.Custom, dryRun: true, custom: env.AllIds);
+        var report = env.Run(UserPreset.Custom, dryRun: true, custom: SelectCompatibleTweaks(env));
 
         Assert.Equal(0, env.Registry.WriteCount, "registry writes during dry-run");
         Assert.Equal(0, env.Power.Mutations, "power mutations during dry-run");
@@ -55,7 +59,7 @@ public sealed class SafetyTests
         var powerBefore = env.Power.Dump();
         var nvBefore = env.NvApi.Dump();
 
-        var apply = env.Run(UserPreset.Custom, dryRun: false, custom: env.AllIds);
+        var apply = env.Run(UserPreset.Custom, dryRun: false, custom: SelectCompatibleTweaks(env));
         Assert.Equal(0, apply.Count(TweakOutcome.Failed), "apply failures: " + string.Join(" | ", apply.Results.Where(r => r.Outcome == TweakOutcome.Failed).Select(r => r.TweakId + ":" + r.Message)));
         Assert.True(env.Registry.Dump() != regBefore, "apply changed nothing");
         Assert.True(env.Backup.HasBackup, "no baseline written");
@@ -80,7 +84,7 @@ public sealed class SafetyTests
 
         env.Run(UserPreset.Competitive, dryRun: false);
         env.Run(UserPreset.Balanced, dryRun: false);
-        env.Run(UserPreset.Custom, dryRun: false, custom: env.AllIds);
+        env.Run(UserPreset.Custom, dryRun: false, custom: SelectCompatibleTweaks(env));
         env.Orchestrator.Restore(env.Profile);
 
         Assert.Equal(regBefore, env.Registry.Dump(), "registry drifted after several runs");

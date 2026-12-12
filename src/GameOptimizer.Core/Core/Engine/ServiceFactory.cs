@@ -78,7 +78,7 @@ public static class ServiceFactory
         var catalog = TweakCatalog.CreateDefault();
         var backup = new JsonBackupStore(Path.Combine(dataDir, "backups"));
         var orchestrator = new TweakOrchestrator(catalog, services, backup, log, new RestorePointService(runner, registry));
-        var boost = new GamingBoostService(native, log, processBoost, registry);
+        var boost = new GamingBoostService(native, log, processBoost);
 
         return new AppServices
         {

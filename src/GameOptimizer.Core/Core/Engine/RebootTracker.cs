@@ -35,7 +35,7 @@ public static class RebootTracker
     /// </summary>
     public static RebootStatus Evaluate(AppState state, DateTime bootTimeUtc, out bool changed)
     {
-        changed = false;
+        changed = ExpireDeferred(state, bootTimeUtc);
         if (state.PendingRebootSinceUtc is { } pendingSince)
         {
             if (!HasRebootedSince(pendingSince, bootTimeUtc))
@@ -45,6 +45,7 @@ public static class RebootTracker
 
             state.PendingRebootSinceUtc = null;
             state.PendingRebootTweakIds.Clear();
+            state.PendingRestoreRebootTweakIds.Clear();
             state.RebootCompletedBootUtc = bootTimeUtc;
             changed = true;
             return RebootStatus.Completed;
@@ -52,7 +53,7 @@ public static class RebootTracker
 
         if (state.RebootCompletedBootUtc is { } completedBoot)
         {
-            if ((bootTimeUtc - completedBoot).Duration() <= SameBootTolerance)
+            if (SameBoot(bootTimeUtc, completedBoot))
             {
                 return RebootStatus.Completed;
             }
@@ -65,8 +66,43 @@ public static class RebootTracker
         return RebootStatus.None;
     }
 
+    public static bool SameBoot(DateTime a, DateTime b) => (a - b).Duration() <= SameBootTolerance;
+
+    /// <summary>After a restart the deferred (undone-but-still-active) items are really gone. True when state changed.</summary>
+    public static bool ExpireDeferred(AppState state, DateTime bootTimeUtc)
+    {
+        var stillInSameBoot = state.DeferredRevertSinceUtc is { } since
+            ? !HasRebootedSince(since, bootTimeUtc)
+            : state.DeferredRevertBootUtc is { } deferredBoot && SameBoot(deferredBoot, bootTimeUtc);
+        if (stillInSameBoot)
+        {
+            return false;
+        }
+
+        if (state.DeferredRevertSinceUtc is null && state.DeferredRevertBootUtc is null && state.DeferredRevertTweakIds.Count == 0)
+        {
+            return false;
+        }
+
+        state.DeferredRevertBootUtc = null;
+        state.DeferredRevertSinceUtc = null;
+        state.DeferredRevertTweakIds.Clear();
+        return true;
+    }
+
+    /// <summary>Removes tweaks from the pending list; clears the pending flag when nothing is left.</summary>
+    public static void Unmark(AppState state, string tweakId)
+    {
+        state.PendingRebootTweakIds.RemoveAll(id => string.Equals(id, tweakId, StringComparison.Ordinal));
+        state.PendingRestoreRebootTweakIds.RemoveAll(id => string.Equals(id, tweakId, StringComparison.Ordinal));
+        if (state.PendingRebootTweakIds.Count == 0)
+        {
+            state.PendingRebootSinceUtc = null;
+        }
+    }
+
     /// <summary>Marks tweaks as waiting for a reboot (merges with anything already pending).</summary>
-    public static void MarkPending(AppState state, IEnumerable<string> tweakIds, DateTime nowUtc)
+    public static void MarkPending(AppState state, IEnumerable<string> tweakIds, DateTime nowUtc, bool restoring = false)
     {
         var ids = tweakIds.ToList();
         if (ids.Count == 0)
@@ -80,5 +116,19 @@ public static class RebootTracker
         {
             state.PendingRebootTweakIds.Add(id);
         }
+
+        if (restoring)
+        {
+            foreach (var id in ids.Where(id => !state.PendingRestoreRebootTweakIds.Contains(id, StringComparer.Ordinal)))
+            {
+                state.PendingRestoreRebootTweakIds.Add(id);
+            }
+        }
     }
+
+    public static bool IsRestorePending(AppState state, string tweakId) =>
+        state.PendingRestoreRebootTweakIds.Contains(tweakId, StringComparer.Ordinal);
+
+    public static bool IsApplyPending(AppState state, string tweakId) =>
+        state.PendingRebootTweakIds.Contains(tweakId, StringComparer.Ordinal) && !IsRestorePending(state, tweakId);
 }

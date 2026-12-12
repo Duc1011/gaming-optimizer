@@ -128,4 +128,10 @@ public sealed class TweakContext
     public ILogSink Log { get; }
 
     public bool IsReadOnly => Services.IsReadOnly;
+
+    /// <summary>The targets captured for this apply, before any write by this tweak.</summary>
+    internal TweakSnapshot? CapturedSnapshot { get; init; }
+
+    /// <summary>The persisted original state, including owned resources from earlier runs.</summary>
+    internal TweakSnapshot? BaselineSnapshot { get; init; }
 }

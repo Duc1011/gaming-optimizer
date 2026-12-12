@@ -10,7 +10,9 @@ public static class ProcessBoostRules
 {
     public const uint NormalPriorityClass = 0x00000020;
     public const uint BelowNormalPriorityClass = 0x00004000;
+    public const uint AboveNormalPriorityClass = 0x00008000;
     public const uint HighPriorityClass = 0x00000080;
+    public const uint RealtimePriorityClass = 0x00000100;
 
     /// <summary>Core Windows processes that must NEVER have their priority or EcoQoS touched.</summary>
     public static readonly IReadOnlySet<string> ProtectedSystemProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -56,7 +58,7 @@ public static class ProcessBoostRules
         "obs64", "obs32", "streamlabs obs", "discord",
         "code", "devenv", "rider64", "idea64", "windowsterminal", "powershell", "pwsh", "cmd",
         "mstsc", "anydesk", "teamviewer", "parsec",
-        "powerpnt", "winword", "excel", "acrobat", "photoshop", "premiere", "blender",
+        "powerpnt", "winword", "excel", "acrobat", "photoshop", "premiere", "blender", "shapr3d",
         "snippingtool", "screenclippinghost", "lockapp", "shellexperiencehost", "startmenuexperiencehost",
         "steam", "epicgameslauncher", "battlenet", "eadesktop", "upc", "galaxyclient",
     };
@@ -75,7 +77,7 @@ public static class ProcessBoostRules
         "rainbowsix", "rainbowsix_vulkan", "rocketleague", "fc24", "fc25",
         "palworld-win64-shipping", "b1-win64-shipping", "escapefromtarkov",
         "rustclient", "dayz_x64", "arma3_x64", "warthunder", "aces", "worldoftanks",
-        "monsterhunterwilds", "re4", "hogwartslegacy", "starfield", "witcher3", "rdr2",
+        "monsterhunterwilds", "re4", "hogwartslegacy", "starfield", "witcher3", "rdr2", "wwm", "yysls",
     };
 
     private static readonly string[] GameLibraryPathHints =
@@ -100,8 +102,8 @@ public static class ProcessBoostRules
             return string.Empty;
         }
 
-        var name = Path.GetFileNameWithoutExtension(processName.Trim());
-        return name;
+        var name = Path.GetFileName(processName.Trim());
+        return name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? name[..^4] : name;
     }
 
     public static bool IsProtectedSystemProcess(string? processName)

@@ -31,6 +31,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private DiagnosticSnapshot? _latestSnapshot;
     private UserPreset _preset = UserPreset.Balanced;
     private HashSet<string> _customSelection = new(StringComparer.Ordinal);
+    private bool _applyingPlanToItems;
     private bool _isBusy = true;
     private string _busyText = "Đang quét phần cứng…";
     private double _progress;
@@ -76,12 +77,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private string _bgHogsToolTip = string.Empty;
 
     // Runtime Gaming Boost live status
-    private string _boostTimerStatusText = "Timer 0.5 ms: Đang tắt";
-    private string _boostTimerStatusKind = "idle";
-    private string _boostProcessStatusText = "Game đang boost: — · Hạ ưu tiên nền: 0";
+    private string _boostProcessStatusText = "Gaming Boost đang tắt.";
     private string _boostProcessStatusKind = "idle";
-    private bool _showWin11TimerHint;
-    private string _boostWin11TimerHint = string.Empty;
 
     public MainViewModel(Dispatcher dispatcher)
     {
@@ -90,8 +87,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _state = _app.StateStore.Load();
         _autoStartGamingBoost = _state.AutoStartGamingBoost;
         _closeToTray = _state.CloseToTray;
-        _enableProcessBoost = _app.Boost.EnableProcessBoost;
-        _enableBackgroundThrottle = _app.Boost.EnableBackgroundThrottle;
+        _app.Boost.EnableProcessBoost = _enableProcessBoost = _state.EnableGameProcessPriority;
+        _app.Boost.EnableBackgroundThrottle = _enableBackgroundThrottle = _state.EnableMeasuredBackgroundThrottle;
 
         _app.Boost.StateChanged += (_, _) => _dispatcher.InvokeAsync(() =>
         {
@@ -115,7 +112,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var item = new TweakItemViewModel(tweak, i);
             item.PropertyChanged += (_, e) =>
             {
-                if (e.PropertyName == nameof(TweakItemViewModel.IsSelected) && _preset == UserPreset.Custom)
+                if (!_applyingPlanToItems && e.PropertyName == nameof(TweakItemViewModel.IsSelected) && _preset == UserPreset.Custom)
                 {
                     if (item.IsSelected)
                     {
@@ -134,12 +131,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         OptimizeCommand = new AsyncRelayCommand(_ => RunAsync(dryRun: false), OnError, _ => CanRun);
         DryRunCommand = new AsyncRelayCommand(_ => RunAsync(dryRun: true), OnError, _ => CanRun);
-        RestoreCommand = new AsyncRelayCommand(_ => RestoreAsync(), OnError, _ => !IsBusy && _profile is not null);
+        RestoreCommand = new AsyncRelayCommand(_ => RestoreAsync(), OnError, _ => !IsBusy && _profile is not null && CanRestore);
         RefreshMetricsCommand = new AsyncRelayCommand(_ => CaptureAfterAsync(includeNetworkPing: false), OnError, _ => !IsBusy && _profile is not null);
         MeasurePingCommand = new AsyncRelayCommand(_ => CaptureAfterAsync(includeNetworkPing: true), OnError, _ => !IsBusy && _profile is not null);
         PurgeCommand = new AsyncRelayCommand(_ => QuickAsync(StandbyPurgeTweak.TweakId), OnError, _ => !IsBusy && _profile is not null);
         FlushCommand = new AsyncRelayCommand(_ => QuickAsync(NetFlushTweak.TweakId), OnError, _ => !IsBusy && _profile is not null);
-        DnsCommand = new AsyncRelayCommand(p => SetDnsAsync(p as string), OnError, _ => !IsBusy && _profile?.ActiveNetwork is not null);
+        DnsCommand = new AsyncRelayCommand(p => SetDnsAsync(p as string), OnError, _ => !IsBusy && _profile is not null);
         AddGameExeCommand = new AsyncRelayCommand(_ => AddGameExecutablesAsync(), OnError, _ => !IsBusy && _profile is not null);
         RemoveGameExeCommand = new AsyncRelayCommand(p => RemoveGameExecutableAsync(p as string), OnError, _ => !IsBusy);
         ApplyGameGpuPrefCommand = new AsyncRelayCommand(
@@ -322,6 +319,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (Set(ref _enableProcessBoost, value))
             {
                 _app.Boost.EnableProcessBoost = value;
+                _state.EnableGameProcessPriority = value;
+                SaveState();
                 RefreshBoostStatus();
             }
         }
@@ -335,22 +334,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             if (Set(ref _enableBackgroundThrottle, value))
             {
                 _app.Boost.EnableBackgroundThrottle = value;
+                _state.EnableMeasuredBackgroundThrottle = value;
+                SaveState();
                 RefreshBoostStatus();
             }
         }
-    }
-
-    public string BoostTimerStatusText
-    {
-        get => _boostTimerStatusText;
-        private set => Set(ref _boostTimerStatusText, value);
-    }
-
-    /// <summary>"idle" | "ok" | "warn"</summary>
-    public string BoostTimerStatusKind
-    {
-        get => _boostTimerStatusKind;
-        private set => Set(ref _boostTimerStatusKind, value);
     }
 
     public string BoostProcessStatusText
@@ -364,18 +352,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         get => _boostProcessStatusKind;
         private set => Set(ref _boostProcessStatusKind, value);
-    }
-
-    public bool ShowWin11TimerHint
-    {
-        get => _showWin11TimerHint;
-        private set => Set(ref _showWin11TimerHint, value);
-    }
-
-    public string BoostWin11TimerHint
-    {
-        get => _boostWin11TimerHint;
-        private set => Set(ref _boostWin11TimerHint, value);
     }
 
     // ---------------------------------------------------------------- Per-Game GPU Picker state
@@ -520,8 +496,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public bool HasBackup
     {
         get => _hasBackup;
-        private set => Set(ref _hasBackup, value);
+        private set
+        {
+            if (Set(ref _hasBackup, value))
+            {
+                OnPropertyChanged(nameof(CanRestore));
+            }
+        }
     }
+
+    public bool CanRestore => HasBackup || _state.DeferredRevertTweakIds.Count > 0;
 
     public bool IsLogExpanded
     {
@@ -622,7 +606,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             if (_profile.VbsRunning || _profile.HvciRunning)
             {
-                _app.Log.Warn("Phát hiện VBS / Memory Integrity đang BẬT (đo thực tế thường giảm 0–10% FPS, trung bình ~5%, tùy game). Xem thẻ chẩn đoán phía trên — chỉ tắt thủ công nếu không chơi FACEIT AC / Valorant.");
+                _app.Log.Info("Phát hiện VBS hoặc Memory Integrity đang chạy. Xem trạng thái bảo mật trong phần chẩn đoán.");
             }
 
             // Auto-start Gaming Boost BEFORE the baseline measurement: the "Trước" column then shows the real timer
@@ -691,6 +675,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             GameExecutables.Add(new GameExecutableItem(path));
         }
 
+
         SyncBoostGameProcesses();
         OnPropertyChanged(nameof(HasGameExecutables));
         OnPropertyChanged(nameof(HasNoGameExecutables));
@@ -710,7 +695,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _app.Log.Info($"Nhớ {lockedKeys} khóa registry bị Windows khóa quyền ghi — bỏ qua khi kiểm tra trạng thái.");
         }
 
-        var status = RebootTracker.Evaluate(_state, RebootTracker.CurrentBootTimeUtc(), out var changed);
+        var boot = RebootTracker.CurrentBootTimeUtc();
+        if (_state.SchemaVersion < AppState.CurrentSchemaVersion && TryGetBackedUpTweakIds() is { } backedUpTweakIds
+            && AppStateRecorder.HealPresetSwitchRebootFlags(_state, backedUpTweakIds, boot))
+        {
+            _app.Log.Info("Hạ chế độ (Esports → Cân bằng / Siêu mát) không cần khởi động lại: mục đã gỡ sẽ tự hết hiệu lực ở lần khởi động lại máy tới.");
+        }
+
+        var status = RebootTracker.Evaluate(_state, boot, out var changed);
         ApplyRebootStatus(status);
         if (status == RebootStatus.Completed && changed)
         {
@@ -729,29 +721,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void SyncBoostGameProcesses()
     {
         var names = AppStateRecorder.BoostProcessNames(_options.UserGameExecutablePaths);
-        var set = _app.Boost.CustomGameProcesses;
-        set.RemoveWhere(n => !names.Contains(n, StringComparer.OrdinalIgnoreCase));
-        foreach (var name in names)
-        {
-            set.Add(name);
-        }
+        _app.Boost.SetCustomGameProcesses(names);
     }
 
     private void ApplyRebootStatus(RebootStatus status)
     {
         RebootRequired = status == RebootStatus.Pending;
         RebootCompleted = status == RebootStatus.Completed;
+        OnPropertyChanged(nameof(CanRestore));
+        CommandManager.InvalidateRequerySuggested();
 
         var names = _state.PendingRebootTweakIds
             .Select(id => _app.Catalog.FirstOrDefault(t => t.Id == id)?.Name)
             .Where(n => !string.IsNullOrWhiteSpace(n))
             .ToList();
         RebootBannerText = names.Count > 0
-            ? $"Cần khởi động lại máy để {names.Count} mục có hiệu lực đầy đủ: {string.Join(", ", names)}."
+            ? $"Cần khởi động lại máy để hoàn tất thay đổi cho {names.Count} mục: {string.Join(", ", names)}."
             : Res("Str.Reboot.Banner");
 
         var when = _state.LastAppliedUtc is { } t ? $" · tối ưu lúc {t.ToLocalTime():HH:mm dd/MM/yyyy}" : string.Empty;
-        RebootCompletedText = $"✓ Đã áp dụng đầy đủ sau khi khởi động lại{when}.";
+        RebootCompletedText = $"✓ Đã hoàn tất thay đổi sau khi khởi động lại{when}.";
     }
 
     private void SaveState()
@@ -783,37 +772,40 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        var plan = CurrentPlan();
-        var selected = plan.Where(p => p.Selected).ToList();
-        if (selected.Count == 0)
-        {
-            MessageBox.Show("Chưa có hạng mục nào được chọn.", Res("Str.AppTitle"), MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-
-        if (!dryRun && selected.Any(p => p.Tweak.RiskLevel == RiskLevel.Advanced))
-        {
-            var names = string.Join("\n• ", selected.Where(p => p.Tweak.RiskLevel == RiskLevel.Advanced).Select(p => p.Tweak.Name));
-            var answer = MessageBox.Show(
-                $"Bạn đã chọn hạng mục NÂNG CAO:\n• {names}\n\nCác mục này đã có bản sao lưu và có thể khôi phục, nhưng cần khởi động lại để có hiệu lực. Tiếp tục?",
-                Res("Str.AppTitle"),
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
-            if (answer != MessageBoxResult.Yes)
-            {
-                return;
-            }
-        }
-
         IsBusy = true;
         Progress = 0;
         IsLogExpanded = true;
         try
         {
+            var profile = await RefreshRuntimeProfileAsync(_profile);
+            var preset = _preset;
+            var plan = CurrentPlan();
+            var selected = plan.Where(p => p.Selected).ToList();
+            var pendingUndo = PendingUndoIds();
+            if (selected.Count == 0 && pendingUndo.Count == 0)
+            {
+                MessageBox.Show("Chưa có hạng mục nào được chọn.", Res("Str.AppTitle"), MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            if (!dryRun && selected.Any(p => p.Tweak.RiskLevel == RiskLevel.Advanced))
+            {
+                var names = string.Join("\n• ", selected.Where(p => p.Tweak.RiskLevel == RiskLevel.Advanced).Select(p => p.Tweak.Name));
+                var answer = MessageBox.Show(
+                    $"Bạn đã chọn hạng mục NÂNG CAO:\n• {names}\n\nCác mục này sẽ được sao lưu trước khi thay đổi. Một số mục có thể cần khởi động lại để có hiệu lực. Tiếp tục?",
+                    Res("Str.AppTitle"),
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (answer != MessageBoxResult.Yes)
+                {
+                    return;
+                }
+            }
+
             if (!dryRun)
             {
                 NoteWiFiFixSession(
-                    selected.Select(p => p.Tweak.Id).Concat(PresetRules.PendingUndo(_preset, BackedUpTweakIds())),
+                    selected.Select(p => p.Tweak.Id).Concat(pendingUndo),
                     restoring: false);
             }
 
@@ -824,8 +816,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             });
 
             var report = await _app.Orchestrator.ApplyAsync(
-                _profile,
-                _preset,
+                profile,
+                preset,
                 plan,
                 new ApplyOptions { DryRun = dryRun, CreateRestorePoint = CreateRestorePoint && !dryRun, TweakOptions = _options },
                 progress);
@@ -838,10 +830,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             CreateRestorePoint = false;
             HasBackup = _app.Orchestrator.Backup.HasBackup;
-            AppStateRecorder.RecordApply(_state, report, _preset, _customSelection, _options, DateTime.UtcNow);
-            RecordPowerFingerprint(selected.Select(p => p.Tweak.Id));
-            SaveState();
+            AppStateRecorder.RecordApply(_state, report, preset, _customSelection, _options, DateTime.UtcNow);
+            RecordPowerFingerprint(
+                selected.Select(p => p.Tweak.Id),
+                report.Results.Where(r => r.Outcome == TweakOutcome.Reverted).Select(r => r.TweakId));
             ApplyRebootStatus(RebootTracker.Evaluate(_state, RebootTracker.CurrentBootTimeUtc(), out _));
+            SaveState();
             LastRunText = $"Đã áp dụng {report.Count(TweakOutcome.Applied)} · dọn dẹp {report.Count(TweakOutcome.Executed)} · sẵn tối ưu {report.Count(TweakOutcome.AlreadyOptimal)} · lỗi {report.Count(TweakOutcome.Failed)}";
             await CaptureAfterAsync(includeNetworkPing: false);
         }
@@ -860,7 +854,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (!_app.Orchestrator.Backup.HasBackup)
+        if (!CanRestore)
         {
             MessageBox.Show("Chưa có bản sao lưu nào — máy đang ở nguyên trạng.", Res("Str.AppTitle"), MessageBoxButton.OK, MessageBoxImage.Information);
             return;
@@ -876,27 +870,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        if (IsBoostOn)
-        {
-            IsBoostOn = false;
-        }
-
         IsBusy = true;
         IsLogExpanded = true;
         try
         {
+            var profile = await RefreshRuntimeProfileAsync(_profile);
+            if (IsBoostOn)
+            {
+                IsBoostOn = false;
+            }
+
             NoteWiFiFixSession(BackedUpTweakIds(), restoring: true);
             var progress = new Progress<RunProgress>(p =>
             {
                 Progress = p.Total == 0 ? 0 : p.Index * 100.0 / p.Total;
                 BusyText = $"Khôi phục {p.Index}/{p.Total} · {p.Text}";
             });
-            var report = await _app.Orchestrator.RestoreAsync(_profile, progress, _options);
+            var report = await _app.Orchestrator.RestoreAsync(profile, progress, _options);
             HasBackup = _app.Orchestrator.Backup.HasBackup;
             AppStateRecorder.RecordRestore(_state, report, HasBackup, _app.Catalog, _options, DateTime.UtcNow);
-            PowerDriftText = string.Empty;
-            SaveState();
+            RecordPowerFingerprint(Array.Empty<string>(), report.Results.Where(r => r.Outcome == TweakOutcome.Reverted).Select(r => r.TweakId));
             ApplyRebootStatus(RebootTracker.Evaluate(_state, RebootTracker.CurrentBootTimeUtc(), out _));
+            SaveState();
             LastRunText = $"Đã khôi phục {report.Count(TweakOutcome.Reverted)} hạng mục · lỗi {report.Count(TweakOutcome.Failed)}";
             await CaptureAfterAsync(includeNetworkPing: false);
         }
@@ -926,11 +921,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         BusyText = tweak.Name + "…";
         try
         {
+            var profile = await RefreshRuntimeProfileAsync(_profile);
             NoteWiFiFixSession(new[] { tweakId }, restoring: false);
-            await _app.Orchestrator.ApplySingleAsync(tweakId, _profile, _preset, _options);
+            var report = await _app.Orchestrator.ApplySingleAsync(tweakId, profile, _preset, _options);
             HasBackup = _app.Orchestrator.Backup.HasBackup;
-            RecordPowerFingerprint(new[] { tweakId });
-            AppStateRecorder.CaptureOptions(_state, _options);
+            RecordPowerFingerprint(
+                report.Results.Where(r => r.Outcome == TweakOutcome.Applied).Select(r => r.TweakId),
+                report.Results.Where(r => r.Outcome == TweakOutcome.Reverted).Select(r => r.TweakId));
+            AppStateRecorder.RecordQuickApply(_state, report, _options, DateTime.UtcNow);
+            ApplyRebootStatus(RebootTracker.Evaluate(_state, RebootTracker.CurrentBootTimeUtc(), out _));
+            LastRunText = $"{tweak.Name} · {report.Results.FirstOrDefault()?.Message}";
             SaveState();
             if (tweakId == StandbyPurgeTweak.TweakId)
             {
@@ -1065,17 +1065,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         PresetDescription = preset switch
         {
-            UserPreset.Cool => "Siêu mát: máy mát & êm nhất — giữ các mục an toàn của Cân bằng, tắt Turbo Boost CPU khi cắm sạc (laptop), và tự hoàn tác các mục làm nóng máy nếu đã áp dụng trước đó (High Performance, Core Unparking, Timer 0.5 ms, GPU Max Perf, PCIe ASPM Off). FPS có thể giảm ở game nặng CPU.",
-            UserPreset.Balanced => "Cân bằng (Balanced FPS): Tối ưu FPS & 1% Low an toàn (Windowed Opt, GameDVR Off, VisualFX/DWM Off, Background Bloat Off, Shader Cache, Power Plan chuẩn kiến trúc CPU). Nếu đang dùng Siêu mát, Turbo Boost CPU được bật lại.",
-            UserPreset.Competitive => "Esports (Max FPS): Tối ưu triệt để FPS & 1% Low (thêm Core Unparking cho desktop phù hợp, Win11 Global Timer, GPU Power Max Perf / AMD ULPS Off, tự tắt HAGS nếu GPU ≤8 GB không có DLSS FG). Một số mục cần khởi động lại. Nếu đang dùng Siêu mát, Turbo Boost CPU được bật lại.",
-            _ => "Tùy chỉnh (Custom): Bật/tắt chi tiết từng mục, bao gồm HAGS (kèm cảnh báo VRAM/OBS), MPO, và nhóm Mạng / Ping (không tăng FPS) tách biệt rõ ràng.",
+            UserPreset.Cool => "Siêu mát = Cân bằng + tắt Turbo Boost CPU khi cắm sạc (laptop): máy mát & êm nhất, game nặng CPU có thể giảm FPS. Tự gỡ các mục chỉ dành cho Esports nếu đang bật — không cần khởi động lại.",
+            UserPreset.Balanced => "Cân bằng: tinh chỉnh Windows, gồm GameDVR, hiệu ứng giao diện và MMCSS. Khi chuyển từ Siêu mát, app trả chế độ Turbo Boost về giá trị gốc.",
+            UserPreset.Competitive => "Esports thêm các mục hiệu năng theo phần cứng, gồm power plan, PCIe ASPM và AMD ULPS. Hồ sơ theo game được quản lý trong NVIDIA App.",
+            _ => "Tùy chỉnh (Custom): chọn từng mục, bao gồm HAGS, MPO và các thiết lập mạng.",
         };
 
         ApplyPlanToItems();
     }
 
     /// <summary>Tweak ids that currently have a backup snapshot (= applied by the app and not restored yet).</summary>
-    private IReadOnlyCollection<string> BackedUpTweakIds()
+    /// <summary>Items still applied that the selected preset will undo (computed for this hardware).</summary>
+    private IReadOnlyList<string> PendingUndoIds() =>
+        _profile is null ? Array.Empty<string>() : PresetRules.PendingUndo(_app.Catalog, _profile, _preset, BackedUpTweakIds());
+
+    private IReadOnlyCollection<string> BackedUpTweakIds() => TryGetBackedUpTweakIds() ?? Array.Empty<string>();
+
+    private IReadOnlyCollection<string>? TryGetBackedUpTweakIds()
     {
         try
         {
@@ -1083,7 +1089,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         catch
         {
-            return Array.Empty<string>();
+            return null;
         }
     }
 
@@ -1095,21 +1101,42 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private void ApplyPlanToItems()
     {
         var plan = CurrentPlan();
-        foreach (var item in Tweaks)
+        _applyingPlanToItems = true;
+        try
         {
-            var p = plan.FirstOrDefault(x => x.Tweak.Id == item.Id);
-            if (p is null)
+            foreach (var item in Tweaks)
             {
-                continue;
-            }
+                var p = plan.FirstOrDefault(x => x.Tweak.Id == item.Id);
+                if (p is null)
+                {
+                    continue;
+                }
 
-            item.IsSupported = p.Supported;
-            item.Reason = p.Reason;
-            item.IsEditable = _preset == UserPreset.Custom && p.Supported;
-            item.IsSelected = p.Selected;
+                item.IsSupported = p.Supported;
+                item.Reason = p.Reason;
+                item.IsEditable = _preset == UserPreset.Custom && p.Supported;
+                item.IsSelected = p.Selected;
+            }
+        }
+        finally
+        {
+            _applyingPlanToItems = false;
         }
 
         UpdateSelectionSummary();
+    }
+
+    private async Task<HardwareProfile> RefreshRuntimeProfileAsync(HardwareProfile previous)
+    {
+        var profile = await _app.Hardware.RefreshRuntimeAsync(previous);
+        _profile = profile;
+        if (profile.PowerSource != previous.PowerSource || profile.ActiveNetwork != previous.ActiveNetwork)
+        {
+            FillHardware(profile);
+            ApplyPlanToItems();
+        }
+
+        return profile;
     }
 
     private void UpdateSelectionSummary() => UpdateProgressUi();
@@ -1123,14 +1150,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         var plan = CurrentPlan();
         var awaiting = RebootRequired
-            ? new HashSet<string>(_state.PendingRebootTweakIds, StringComparer.Ordinal)
+            ? _state.PendingRebootTweakIds.Where(id => RebootTracker.IsApplyPending(_state, id)).ToHashSet(StringComparer.Ordinal)
             : new HashSet<string>(StringComparer.Ordinal);
 
         _presetProgress = PresetProgress.Compute(
             plan,
             id => _currentStates.TryGetValue(id, out var ok) && ok,
             id => awaiting.Contains(id),
-            PresetRules.PendingUndo(_preset, BackedUpTweakIds()).Count);
+            PendingUndoIds().Count);
 
         foreach (var item in Tweaks)
         {
@@ -1270,140 +1297,52 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private void UpdateFpsHealthBanner(DiagnosticSnapshot snap)
     {
-        // 1. VBS / Memory Integrity (Read-Only Advisory)
+        // 1. VBS / Memory Integrity status
         HasVbsWarning = snap.VbsRunning || snap.HvciRunning;
-        VbsStateKind = HasVbsWarning ? "warn" : "ok";
+        VbsStateKind = HasVbsWarning ? "ok" : "info";
         VbsHeadline = snap.VbsStatusText;
         VbsToolTip = snap.VbsAdvisoryText;
-        VbsDetail = HasVbsWarning
-            ? "Benchmark công khai: thường giảm 0–10% FPS (trung bình ~5%, Tom's Hardware), nhiều game gần như không đổi. Cảnh báo: FACEIT AC có thể yêu cầu Memory Integrity, Riot Vanguard báo VAN: RESTRICTION 5 khi HVCI tắt — chỉ tắt thủ công trong Windows Security nếu không chơi các game này."
-            : "Không hao hụt FPS từ VBS / Memory Integrity. Nếu chơi FACEIT AC hoặc Valorant gặp yêu cầu bảo mật, hãy bật lại Core Isolation trong Windows Security.";
+        VbsDetail = snap.VbsAdvisoryText;
 
-        // 2. HAGS + VRAM Smart Verdict
+        // 2. HAGS configuration and VRAM
         HagsHeadline = snap.HagsVerdictText;
-        var gpu = _profile?.PrimaryGpu;
-        var lowVram = gpu is not null && HardwareRules.HagsRiskLowVram(gpu);
-        var dlssFg = gpu is not null && HardwareRules.SupportsDlssFrameGen(gpu);
-        var supportsHags = gpu is not null && HardwareRules.SupportsHags(gpu);
-        var vramText = snap.PrimaryGpuVramMb > 0
-            ? $"{Math.Round(snap.PrimaryGpuVramMb / 1024.0, MidpointRounding.AwayFromZero):0} GB VRAM"
-            : "VRAM chưa rõ";
+        HagsStateKind = "info";
+        HagsDetail = "Để biết tác động trên máy này, đo FPS trung bình và 1% low trong cùng cảnh game ở từng cấu hình HAGS sau khi khởi động lại.";
 
-        if (snap.HagsEnabled == true)
-        {
-            if (lowVram)
-            {
-                HagsStateKind = "warn";
-                HagsDetail = $"GPU {vramText} (≤8 GB): HAGS gần như không tăng FPS, có báo cáo làm tăng VRAM và OBS khuyên tắt khi lỗi quay/stream. Chỉ bắt buộc cho DLSS Frame Generation (RTX 40/50).";
-            }
-            else if (!supportsHags)
-            {
-                HagsStateKind = "warn";
-                HagsDetail = $"GPU hiện tại ({vramText}) không khuyến nghị HAGS — dễ gây stutter hoặc lag OBS. Nên tắt nếu không dùng DLSS Frame Gen.";
-            }
-            else if (dlssFg)
-            {
-                HagsStateKind = "ok";
-                HagsDetail = $"Phù hợp cho DLSS 3/4 Frame Gen ({vramText}, RTX 40/50). Không tăng FPS thô; cân nhắc tắt nếu stream/quay OBS bị rớt khung hình.";
-            }
-            else
-            {
-                HagsStateKind = "info";
-                HagsDetail = $"HAGS (~0% FPS thô, {vramText}) chỉ bắt buộc cho DLSS 3/4 Frame Gen (RTX 40/50). Tắt nếu thấy tụt 1% Low hoặc lag OBS.";
-            }
-        }
-        else if (snap.HagsEnabled == false)
-        {
-            HagsStateKind = "ok";
-            HagsDetail = dlssFg && !lowVram
-                ? $"Đang TẮT ({vramText}) — ổn định 1% Low & OBS. Chỉ cần bật lại trong mục Tùy chỉnh nếu bạn dùng DLSS 3/4 Frame Gen."
-                : $"Đang TẮT ({vramText}) — tối ưu cho 1% Low FPS & stream OBS (đặc biệt trên GPU ≤8 GB VRAM).";
-        }
-        else
-        {
-            HagsStateKind = "info";
-            HagsDetail = $"Mặc định Windows ({vramText}). HAGS có thể hại 1% Low trên GPU ≤8 GB / OBS và chỉ cần cho DLSS 3/4 Frame Gen (RTX 40/50).";
-        }
-
-        // 3. Active Background GPU/RAM Hogs
+        // 3. Background private committed memory
+        var lowMemory = snap.TotalRamMb > 0 && snap.AvailableRamMb < snap.TotalRamMb / 10;
         if (snap.BackgroundHogCount > 0)
         {
-            BgHogsStateKind = "warn";
-            BgHogsHeadline = $"{snap.BackgroundHogCount} ứng dụng nền nặng · {snap.BackgroundHogRamMb / 1024.0:0.00} GB RAM";
+            BgHogsStateKind = lowMemory ? "warn" : "idle";
+            BgHogsHeadline = $"{snap.BackgroundHogCount} ứng dụng nền · {snap.BackgroundHogRamMb / 1024.0:0.00} GiB bộ nhớ riêng";
             var preview = snap.ActiveHogNames.Take(5).ToList();
             var more = snap.ActiveHogNames.Count > preview.Count ? $" (+{snap.ActiveHogNames.Count - preview.Count})" : string.Empty;
-            BgHogsDetail = preview.Count > 0
-                ? $"Đang chạy: {string.Join(", ", preview)}{more}. Đóng bớt trước khi vào trận hoặc bật Gaming Boost để tự hạ ưu tiên."
-                : "Đang có ứng dụng nền chiếm nhiều RAM/GPU. Đóng bớt hoặc bật Gaming Boost.";
+            var names = string.Join(", ", preview) + more;
+            BgHogsDetail = lowMemory
+                ? $"RAM khả dụng còn {snap.AvailableRamMb / 1024.0:0.0} GiB. Lưu công việc rồi đóng ứng dụng bạn chưa cần. {names}"
+                : names;
             BgHogsToolTip = snap.ActiveHogNames.Count > 0
-                ? "Các ứng dụng nền nặng đang chạy:\n• " + string.Join("\n• ", snap.ActiveHogNames)
+                ? "Ứng dụng nền có từ 256 MiB bộ nhớ riêng, xếp từ cao xuống thấp.\n• " + string.Join("\n• ", snap.ActiveHogNames)
                 : BgHogsDetail;
         }
         else
         {
-            BgHogsStateKind = "ok";
-            BgHogsHeadline = "Sạch · Không có ứng dụng nền nặng";
-            BgHogsDetail = "Không phát hiện trình duyệt / overlay / ứng dụng nền ngốn GPU hoặc RAM bất thường.";
+            BgHogsStateKind = lowMemory ? "warn" : "ok";
+            BgHogsHeadline = $"RAM khả dụng {snap.AvailableRamMb / 1024.0:0.0} GiB";
+            BgHogsDetail = "Trong nhóm ứng dụng nền đã kiểm tra, mức dùng bộ nhớ riêng của từng ứng dụng dưới 256 MiB.";
             BgHogsToolTip = BgHogsDetail;
         }
     }
 
     private void RefreshBoostStatus()
     {
-        var isWin11 = _profile?.Os.IsWindows11 == true;
-        var globalTimerOn = _app.Boost.IsActive
-            ? _app.Boost.IsGlobalTimerResolutionActive
-            : (_latestSnapshot?.GlobalTimerResolutionEnabled ?? _profile?.GlobalTimerResolutionEnabled ?? false);
-
-        if (!_app.Boost.IsActive)
-        {
-            BoostTimerStatusKind = "idle";
-            BoostTimerStatusText = "Timer 0.5 ms: Đang tắt (tự kích hoạt khi bật Gaming Boost & cắm sạc)";
-            BoostProcessStatusKind = "idle";
-            BoostProcessStatusText = "Game đang boost: — · Hạ ưu tiên nền: 0";
-        }
-        else
-        {
-            if (_app.Boost.IsTimerSkippedOnBattery)
-            {
-                BoostTimerStatusKind = "warn";
-                BoostTimerStatusText = "⚠ Timer 0.5 ms: Tạm bỏ qua do đang dùng pin (cắm sạc AC để tự bật lại)";
-            }
-            else if (_app.Boost.IsTimerHeld)
-            {
-                BoostTimerStatusKind = "ok";
-                BoostTimerStatusText = globalTimerOn
-                    ? "✓ Timer 0.5 ms: Đang giữ (Win11 GlobalTimerResolutionRequests: Bật)"
-                    : "✓ Timer 0.5 ms: Đang giữ (AC)";
-            }
-            else
-            {
-                BoostTimerStatusKind = "warn";
-                BoostTimerStatusText = "Timer 0.5 ms: Không đặt được — vẫn chạy dọn Standby & ưu tiên game";
-            }
-
-            var purgeSuffix = _app.Boost.PurgeCount > 0 ? $" · Đã dọn Standby: {_app.Boost.PurgeCount} lần" : string.Empty;
-            if (!EnableProcessBoost)
-            {
-                BoostProcessStatusKind = "idle";
-                BoostProcessStatusText = $"Ưu tiên CPU game: Đang tắt{purgeSuffix}";
-            }
-            else if (!string.IsNullOrWhiteSpace(_app.Boost.BoostedGameName))
-            {
-                BoostProcessStatusKind = "ok";
-                BoostProcessStatusText = $"Đang boost: {_app.Boost.BoostedGameName} · Hạ ưu tiên: {_app.Boost.ThrottledHogCount} app nền{purgeSuffix}";
-            }
-            else
-            {
-                BoostProcessStatusKind = "idle";
-                BoostProcessStatusText = $"Đang chờ game toàn màn hình… · Hạ ưu tiên nền: {_app.Boost.ThrottledHogCount}{purgeSuffix}";
-            }
-        }
-
-        ShowWin11TimerHint = isWin11 && !globalTimerOn;
-        BoostWin11TimerHint = ShowWin11TimerHint
-            ? "Gợi ý Windows 11: bật mục 'Timer Resolution toàn cục' (GlobalTimerResolutionRequests) + khởi động lại để 0.5 ms có hiệu lực cho game."
-            : string.Empty;
+        var boost = _app.Boost;
+        BoostProcessStatusKind = boost.BoostedGameName is not null || boost.ThrottledHogCount > 0 ? "ok" : "idle";
+        BoostProcessStatusText = !_app.Boost.IsActive
+            ? "Gaming Boost đang tắt."
+            : boost.ForegroundGameName is not { } game
+                ? "Đang chờ game ở cửa sổ trước…"
+                : $"{(boost.BoostedGameName is null ? "Đang theo dõi" : "Đã ưu tiên CPU")}: {game} · Hạ ưu tiên nền: {boost.ThrottledHogCount}";
     }
 
     // ---------------------------------------------------------------- helpers

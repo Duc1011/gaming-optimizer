@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
@@ -40,9 +41,14 @@ public sealed class WindowsPowerService : IPowerService
             {
                 uint size = 16;
                 var rc = PowerEnumerate(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, NativeConstants.AccessScheme, i, buffer, ref size);
+                if (rc == NativeConstants.ErrorNoMoreItems)
+                {
+                    break;
+                }
+
                 if (rc != 0)
                 {
-                    break; // ERROR_NO_MORE_ITEMS or failure.
+                    throw new Win32Exception((int)rc, $"PowerEnumerate failed at index {i} ({rc}).");
                 }
 
                 var id = Marshal.PtrToStructure<Guid>(buffer);
@@ -59,21 +65,36 @@ public sealed class WindowsPowerService : IPowerService
 
     public bool SetActiveScheme(Guid scheme) => PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
 
-    public Guid? DuplicateScheme(Guid source)
+    public Guid? DuplicateScheme(Guid source) => DuplicateSchemeCore(source, null);
+
+    public Guid? DuplicateScheme(Guid source, Guid destination) => DuplicateSchemeCore(source, destination);
+
+    private static Guid? DuplicateSchemeCore(Guid source, Guid? destination)
     {
-        var dest = IntPtr.Zero;
-        if (PowerDuplicateScheme(IntPtr.Zero, ref source, ref dest) != 0 || dest == IntPtr.Zero)
+        var reserved = destination is null ? IntPtr.Zero : Marshal.AllocHGlobal(Marshal.SizeOf<Guid>());
+        if (destination is { } id)
         {
-            return null;
+            Marshal.StructureToPtr(id, reserved, fDeleteOld: false);
         }
 
+        var dest = reserved;
         try
         {
-            return Marshal.PtrToStructure<Guid>(dest);
+            return PowerDuplicateScheme(IntPtr.Zero, ref source, ref dest) == 0 && dest != IntPtr.Zero
+                ? Marshal.PtrToStructure<Guid>(dest)
+                : null;
         }
         finally
         {
-            LocalFree(dest);
+            if (dest != IntPtr.Zero && dest != reserved)
+            {
+                LocalFree(dest);
+            }
+
+            if (reserved != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(reserved);
+            }
         }
     }
 
@@ -90,19 +111,26 @@ public sealed class WindowsPowerService : IPowerService
 
     public bool WriteAcValueIndex(Guid scheme, Guid subgroup, Guid setting, uint value)
     {
+        var previous = ReadAcValueIndex(scheme, subgroup, setting);
         if (PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref subgroup, ref setting, value) != 0)
         {
             return false;
         }
 
-        // Re-activating the scheme makes the new AC index take effect immediately.
-        var active = GetActiveScheme();
-        if (active == scheme)
+        // Changes to the active scheme take effect only after PowerSetActiveScheme succeeds.
+        // Check the active GUID after writing so a plan just selected by another app stays selected.
+        if (GetActiveScheme() is { } active && (active != scheme || SetActiveScheme(scheme)))
         {
-            SetActiveScheme(scheme);
+            return true;
         }
 
-        return true;
+        // Keep a retry from reading a stored value that never took effect as already applied.
+        if (previous is { } before && before != value && ReadAcValueIndex(scheme, subgroup, setting) == value)
+        {
+            PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref subgroup, ref setting, before);
+        }
+
+        return false;
     }
 
     public Guid? GetActiveOverlayScheme()

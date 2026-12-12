@@ -168,24 +168,35 @@ public static class AppStateRecorder
         state.OsLockedRegistryKeys = options.OsLockedRegistryKeys.ToList();
     }
 
-    /// <summary>Records a real optimization run (dry-runs are ignored).</summary>
+    /// <summary>
+    /// Records an optimize run. Reboot rules (one ladder Siêu mát ↔ Cân bằng ↔ Esports, see <see cref="PresetRules"/>):
+    /// <list type="bullet">
+    /// <item>A reboot-bound tweak undone by a preset switch never asks for a reboot. If it was already in effect it is
+    /// "deferred": original value back, still active until the next restart. If it was applied but still waiting for a
+    /// reboot, it never took effect — nothing is pending any more.</item>
+    /// <item>A reboot-bound tweak applied while it is still active from before (deferred in this boot session) needs no
+    /// reboot. Otherwise applying it asks for one, as before.</item>
+    /// </list>
+    /// </summary>
     public static void RecordApply(
         AppState state,
         RunReport report,
         UserPreset preset,
         IEnumerable<string>? customSelection,
         TweakOptions options,
-        DateTime nowUtc)
+        DateTime nowUtc,
+        DateTime? bootTimeUtc = null)
     {
         if (report.DryRun)
         {
             return;
         }
 
+        var boot = bootTimeUtc ?? RebootTracker.CurrentBootTimeUtc();
         // A run that changed nothing (user switched to another, already-optimal preset and just checked) must not
         // overwrite which preset is actually in effect — the app re-opens on LastAppliedPreset.
         var changedSomething = report.Results.Any(r => r.Outcome is TweakOutcome.Applied or TweakOutcome.Reverted);
-        if (changedSomething || state.LastAppliedPreset is null)
+        if (changedSomething || (state.LastAppliedPreset is null && report.Count(TweakOutcome.AlreadyOptimal) > 0))
         {
             state.LastAppliedPreset = preset;
             state.LastAppliedUtc = nowUtc;
@@ -194,53 +205,203 @@ public static class AppStateRecorder
                 : new List<string>();
         }
 
-        RebootTracker.MarkPending(
-            state,
-            report.Results.Where(r => r.Outcome is TweakOutcome.Applied or TweakOutcome.Reverted && r.RebootRequired).Select(r => r.TweakId),
-            nowUtc);
+        RecordOptimizationReboot(state, report, nowUtc, boot);
         CaptureOptions(state, options);
     }
 
-    /// <summary>Records a restore: reverted reboot-bound tweaks need a reboot to be fully undone.</summary>
-    /// <summary>
-    /// Remembers the power settings after a run that applied (or re-checked) power tweaks, so a later change by another
-    /// program can be reported. Runs without power tweaks leave the previous fingerprint alone.
-    /// </summary>
-    public static void RecordPowerFingerprint(AppState state, IEnumerable<string> appliedTweakIds, PowerFingerprint? fingerprint, bool dryRun)
+    /// <summary>Records a one-off tool without changing the optimization preset or Custom selection.</summary>
+    public static void RecordQuickApply(AppState state, RunReport report, TweakOptions options, DateTime nowUtc, DateTime? bootTimeUtc = null)
     {
-        if (dryRun || fingerprint is null || !appliedTweakIds.Any(PowerDrift.PowerTweakIds.Contains))
+        if (report.DryRun)
         {
             return;
         }
 
-        state.PowerAfterApply = fingerprint;
+        RecordOptimizationReboot(state, report, nowUtc, bootTimeUtc ?? RebootTracker.CurrentBootTimeUtc());
+        CaptureOptions(state, options);
     }
 
+    private static void RecordOptimizationReboot(AppState state, RunReport report, DateTime nowUtc, DateTime boot)
+    {
+        RebootTracker.Evaluate(state, boot, out _);
+        foreach (var id in report.Results.Where(r => r.Outcome == TweakOutcome.Reverted && r.RebootRequired).Select(r => r.TweakId))
+        {
+            if (RebootTracker.IsApplyPending(state, id))
+            {
+                RebootTracker.Unmark(state, id); // applied, never took effect, now back to original: nothing to wait for
+            }
+            else if (!RebootTracker.IsRestorePending(state, id) && !state.DeferredRevertTweakIds.Contains(id, StringComparer.Ordinal))
+            {
+                state.DeferredRevertTweakIds.Add(id);
+                state.DeferredRevertBootUtc = boot;
+                state.DeferredRevertSinceUtc = nowUtc;
+            }
+        }
+
+        var needReboot = new List<string>();
+        foreach (var id in report.Results.Where(r => r.Outcome == TweakOutcome.Applied && r.RebootRequired).Select(r => r.TweakId))
+        {
+            var wasDeferred = state.DeferredRevertTweakIds.Remove(id);
+            if (wasDeferred || RebootTracker.IsRestorePending(state, id))
+            {
+                RebootTracker.Unmark(state, id);
+                continue; // still in effect from before the undo: the running system already has it
+            }
+
+            needReboot.Add(id);
+        }
+
+        if (state.DeferredRevertTweakIds.Count == 0)
+        {
+            state.DeferredRevertBootUtc = null;
+            state.DeferredRevertSinceUtc = null;
+        }
+
+        RebootTracker.MarkPending(state, needReboot, nowUtc);
+    }
+
+    /// <summary>
+    /// One-time repair for state written by older builds, which asked for a reboot after a preset switch undid a
+    /// reboot-bound item (e.g. Esports → Siêu mát: "Cần khởi động lại… Timer Resolution"). Such an item is no longer applied
+    /// (not in the backup) while a ladder preset is still in effect: move it to the deferred list. Returns true when changed.
+    /// </summary>
+    public static bool HealPresetSwitchRebootFlags(AppState state, IEnumerable<string> backedUpTweakIds, DateTime bootTimeUtc)
+    {
+        if (state.SchemaVersion >= AppState.CurrentSchemaVersion)
+        {
+            return false;
+        }
+
+        state.SchemaVersion = AppState.CurrentSchemaVersion;
+        if (state.PendingRebootSinceUtc is not { } since
+            || RebootTracker.HasRebootedSince(since, bootTimeUtc))
+        {
+            return false;
+        }
+
+        var applied = backedUpTweakIds.ToHashSet(StringComparer.Ordinal);
+        var undone = state.PendingRebootTweakIds.Where(id => !applied.Contains(id)).ToList();
+        if (state.LastAppliedPreset is not { } preset || !PresetRules.Ladder.Contains(preset)
+            || state.LastAppliedUtc is { } appliedAt && since > appliedAt)
+        {
+            // An explicit restore either cleared the last preset or happened later than the most recent ladder apply.
+            state.PendingRestoreRebootTweakIds = undone;
+            return false;
+        }
+
+        if (undone.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (var id in undone)
+        {
+            RebootTracker.Unmark(state, id);
+            if (!state.DeferredRevertTweakIds.Contains(id, StringComparer.Ordinal))
+            {
+                state.DeferredRevertTweakIds.Add(id);
+            }
+        }
+
+        state.DeferredRevertBootUtc = bootTimeUtc;
+        state.DeferredRevertSinceUtc = since;
+        return true;
+    }
+
+    /// <summary>
+    /// Keeps <see cref="AppState.PowerAfterApply"/> in step with what this app itself did to the power settings, so
+    /// only a change made by another program is reported as drift:
+    /// - the run planned a power tweak, or undid one (preset switch, e.g. Siêu mát → Cân bằng) → record the new state;
+    /// - after the run no power tweak is managed (none planned, none left in the backup) → forget it, even when this run
+    ///   undid nothing (a stale record from an older build is cleared by the next optimize);
+    /// - otherwise (the run did not touch the power settings) → keep the previous record.
+    /// </summary>
+    public static void RecordPowerFingerprint(
+        AppState state,
+        IEnumerable<string> plannedTweakIds,
+        IEnumerable<string> revertedTweakIds,
+        IEnumerable<string> backedUpTweakIds,
+        PowerFingerprint? fingerprint,
+        bool dryRun)
+    {
+        if (dryRun)
+        {
+            return;
+        }
+
+        var planned = plannedTweakIds.Any(PowerDrift.PowerTweakIds.Contains);
+        var reverted = revertedTweakIds.Any(PowerDrift.PowerTweakIds.Contains);
+        var stillManaged = planned || backedUpTweakIds.Any(PowerDrift.PowerTweakIds.Contains);
+
+        if (!stillManaged)
+        {
+            // Nothing of ours lives in the power settings any more (also heals a stale record left by older builds).
+            state.PowerAfterApply = null;
+            return;
+        }
+
+        if ((planned || reverted) && fingerprint is not null)
+        {
+            state.PowerAfterApply = fingerprint;
+        }
+    }
+
+    /// <summary>
+    /// Records a restore: reverted reboot-bound tweaks need a reboot to be fully undone — and so do items a preset switch
+    /// undid earlier in this boot session (still active until a restart).
+    /// </summary>
     public static void RecordRestore(
         AppState state,
         RunReport report,
         bool backupRemains,
         IReadOnlyList<ITweak> catalog,
         TweakOptions options,
-        DateTime nowUtc)
+        DateTime nowUtc,
+        DateTime? bootTimeUtc = null)
     {
-        var revertedNeedingReboot = report.Results
-            .Where(r => r.Outcome == TweakOutcome.Reverted && catalog.FirstOrDefault(t => t.Id == r.TweakId)?.RequiresReboot == true)
-            .Select(r => r.TweakId)
-            .ToList();
+        if (report.DryRun)
+        {
+            return;
+        }
+
+        RebootTracker.Evaluate(state, bootTimeUtc ?? RebootTracker.CurrentBootTimeUtc(), out _);
+        var revertedNeedingReboot = state.DeferredRevertTweakIds.ToHashSet(StringComparer.Ordinal);
+        state.DeferredRevertTweakIds.Clear();
+        state.DeferredRevertBootUtc = null;
+        state.DeferredRevertSinceUtc = null;
+
+        foreach (var result in report.Results.Where(r => r.Outcome == TweakOutcome.Reverted))
+        {
+            var id = result.TweakId;
+            if (!result.RebootRequired && catalog.FirstOrDefault(t => t.Id == id)?.RequiresReboot != true)
+            {
+                continue;
+            }
+
+            if (RebootTracker.IsApplyPending(state, id))
+            {
+                RebootTracker.Unmark(state, id);
+            }
+            else
+            {
+                revertedNeedingReboot.Add(id);
+            }
+        }
 
         if (!backupRemains)
         {
             state.LastAppliedPreset = null;
             state.LastAppliedUtc = null;
             state.LastCustomSelection.Clear();
-            state.PendingRebootTweakIds.Clear();
+            foreach (var id in state.PendingRebootTweakIds.Where(id => RebootTracker.IsApplyPending(state, id)).ToList())
+            {
+                RebootTracker.Unmark(state, id);
+            }
+
+            state.PowerAfterApply = null;
         }
 
-        // Power settings are back to the user's own: nothing to compare against any more.
-        state.PowerAfterApply = null;
-
-        RebootTracker.MarkPending(state, revertedNeedingReboot, nowUtc);
+        RebootTracker.MarkPending(state, revertedNeedingReboot, nowUtc, restoring: true);
         CaptureOptions(state, options);
     }
 }

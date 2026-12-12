@@ -12,6 +12,7 @@ internal sealed class TrayIcon : IDisposable
     private readonly Forms.NotifyIcon _icon;
     private readonly Forms.ContextMenuStrip _menu;
     private readonly Forms.ToolStripMenuItem _boostItem;
+    private readonly Forms.ToolStripMenuItem _exitItem;
     private readonly string _tooltip;
     private bool _disposed;
 
@@ -27,13 +28,13 @@ internal sealed class TrayIcon : IDisposable
         _boostItem = new Forms.ToolStripMenuItem(boostText);
         _boostItem.Click += (_, _) => BoostToggleRequested?.Invoke(this, EventArgs.Empty);
 
-        var exit = new Forms.ToolStripMenuItem(exitText);
-        exit.Click += (_, _) => ExitRequested?.Invoke(this, EventArgs.Empty);
+        _exitItem = new Forms.ToolStripMenuItem(exitText);
+        _exitItem.Click += (_, _) => ExitRequested?.Invoke(this, EventArgs.Empty);
 
         _menu.Items.Add(open);
         _menu.Items.Add(_boostItem);
         _menu.Items.Add(new Forms.ToolStripSeparator());
-        _menu.Items.Add(exit);
+        _menu.Items.Add(_exitItem);
 
         _icon = new Forms.NotifyIcon
         {
@@ -68,6 +69,14 @@ internal sealed class TrayIcon : IDisposable
         _boostItem.Checked = on;
         _boostItem.Enabled = canToggle;
         _icon.Text = Truncate(on ? _tooltip + " · Boost BẬT" : _tooltip);
+    }
+
+    public void SetExitEnabled(bool enabled)
+    {
+        if (!_disposed)
+        {
+            _exitItem.Enabled = enabled;
+        }
     }
 
     public void ShowHint(string title, string text)

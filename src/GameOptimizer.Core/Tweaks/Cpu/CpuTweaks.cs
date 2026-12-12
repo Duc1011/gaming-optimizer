@@ -9,7 +9,7 @@ namespace GameOptimizer.Tweaks.Cpu;
 /// <summary>
 /// Switches to High / Ultimate Performance through powrprof, preserves Balanced on AMD Dual-CCD X3D
 /// and Intel Hybrid CPUs (Thread Director), and applies Modern Standby Best Performance Overlay when
-/// supported. Schemes the app creates are renamed with a fixed suffix so Revert deletes only those.
+/// supported. The backup identifies app-owned schemes by GUID so users can safely use any scheme name.
 /// </summary>
 public sealed class PowerPlanTweak : TweakBase
 {
@@ -58,6 +58,10 @@ public sealed class PowerPlanTweak : TweakBase
     public static string OwnedName(Guid template) =>
         (template == PowerGuids.UltimatePerformance ? "Ultimate Performance" : "High Performance") + OwnedSchemeSuffix;
 
+    private static Guid OwnedSchemeId(Guid template) => template == PowerGuids.UltimatePerformance
+        ? PowerGuids.AppUltimatePerformance
+        : PowerGuids.AppHighPerformance;
+
     private static Guid? FindExisting(IReadOnlyList<PowerSchemeInfo> schemes, Guid template)
     {
         if (schemes.Any(s => s.Id == template))
@@ -65,7 +69,14 @@ public sealed class PowerPlanTweak : TweakBase
             return template;
         }
 
-        return schemes.FirstOrDefault(s => string.Equals(s.Name, OwnedName(template), StringComparison.OrdinalIgnoreCase))?.Id;
+        if (template == PowerGuids.Balanced)
+        {
+            return null;
+        }
+
+        var ownedId = OwnedSchemeId(template);
+        return schemes.FirstOrDefault(s => s.Id == ownedId
+            && string.Equals(s.Name, OwnedName(template), StringComparison.OrdinalIgnoreCase))?.Id;
     }
 
     private static string NameOf(IReadOnlyList<PowerSchemeInfo> schemes, Guid? id) =>
@@ -174,6 +185,15 @@ public sealed class PowerPlanTweak : TweakBase
             snapshot.Data["ActiveScheme"] = active.Value.ToString();
         }
 
+        var template = DesiredTemplate(context.Profile, context.Preset);
+        if (template != PowerGuids.Balanced)
+        {
+            var schemes = power.ListSchemes();
+            var candidates = template == PowerGuids.UltimatePerformance ? new[] { template, PowerGuids.HighPerformance } : new[] { template };
+            snapshot.OwnedPowerSchemeIds = candidates.Select(OwnedSchemeId)
+                .Where(id => schemes.All(s => s.Id != id)).ToList();
+        }
+
         if (ShouldUseOverlay(context))
         {
             var overlay = power.GetActiveOverlayScheme();
@@ -196,10 +216,16 @@ public sealed class PowerPlanTweak : TweakBase
         var useOverlay = ShouldUseOverlay(context);
         var currentOverlay = useOverlay ? power.GetActiveOverlayScheme() : null;
         var needOverlay = useOverlay && currentOverlay != PowerGuids.OverlayBestPerformance;
+        var owned = context.BaselineSnapshot?.OwnedPowerSchemeIds;
 
         var schemeAlreadyOk = existing is not null && active == existing;
         if (schemeAlreadyOk && !needOverlay)
         {
+            if (!dryRun && !RemoveUnusedOwnedSchemes(power, owned, active))
+            {
+                return Result(TweakOutcome.Failed, "Không dọn được Power Plan mà app đã tạo.");
+            }
+
             return Result(TweakOutcome.AlreadyOptimal, $"Đang dùng {NameOf(schemes, active)}.");
         }
 
@@ -224,15 +250,22 @@ public sealed class PowerPlanTweak : TweakBase
             return Result(TweakOutcome.WouldApply, "Sẽ tối ưu Power Plan / Overlay.", planned);
         }
 
+        if (active is null || (context.CapturedSnapshot is { } fresh && !fresh.Data.ContainsKey("ActiveScheme")))
+        {
+            return Result(TweakOutcome.Failed, "Không đọc được Power Plan gốc để khôi phục khi cần.");
+        }
+
+        // Direct callers can capture and revert using the same reserved IDs, while the orchestrator always supplies the saved baseline.
+        owned ??= context.CapturedSnapshot is null ? CaptureSnapshot(context)?.OwnedPowerSchemeIds : null;
         var changes = new List<PlannedChange>();
         if (!schemeAlreadyOk)
         {
-            var target = existing ?? (template == PowerGuids.Balanced ? (Guid?)null : CreateOwned(power, template));
+            var target = existing ?? (template == PowerGuids.Balanced ? (Guid?)null : CreateOwned(power, template, owned));
             if (target is null && template == PowerGuids.UltimatePerformance)
             {
                 context.Log.Write(new LogEntry(DateTime.Now, LogLevel.Warning, "Ultimate Performance không khả dụng — dùng High Performance.", Id));
                 template = PowerGuids.HighPerformance;
-                target = FindExisting(schemes, template) ?? CreateOwned(power, template);
+                target = FindExisting(schemes, template) ?? CreateOwned(power, template, owned);
             }
 
             if (target is null)
@@ -257,6 +290,11 @@ public sealed class PowerPlanTweak : TweakBase
                 {
                     var finalSchemes = power.ListSchemes();
                     changes.Add(new PlannedChange("Power Plan", NameOf(schemes, active), NameOf(finalSchemes, target)));
+
+                    if (!RemoveUnusedOwnedSchemes(power, owned, target))
+                    {
+                        return Result(TweakOutcome.Failed, "Đã chuyển Power Plan nhưng chưa dọn được bản app tạo trước đó.", changes);
+                    }
                 }
             }
         }
@@ -281,16 +319,50 @@ public sealed class PowerPlanTweak : TweakBase
         return Result(TweakOutcome.Applied, "Đã tối ưu Power Plan.", changes);
     }
 
-    private static Guid? CreateOwned(IPowerService power, Guid template)
+    private static Guid? CreateOwned(IPowerService power, Guid template, IReadOnlyCollection<Guid>? reserved)
     {
-        var id = power.DuplicateScheme(template);
+        var destination = OwnedSchemeId(template);
+        if (reserved?.Contains(destination) != true)
+        {
+            return null;
+        }
+
+        var id = power.DuplicateScheme(template, destination);
         if (id is null)
         {
             return null;
         }
 
-        power.RenameScheme(id.Value, OwnedName(template));
+        if (!power.RenameScheme(id.Value, OwnedName(template)))
+        {
+            if (!power.DeleteScheme(id.Value))
+            {
+                throw new InvalidOperationException("Không thể đặt tên hoặc dọn bản Power Plan vừa tạo. Bản sao lưu vẫn còn để thử khôi phục.");
+            }
+
+            return null;
+        }
+
         return id;
+    }
+
+    private static bool RemoveUnusedOwnedSchemes(IPowerService power, IReadOnlyCollection<Guid>? owned, Guid? active)
+    {
+        if (owned is null || owned.Count == 0)
+        {
+            return true;
+        }
+
+        var success = true;
+        foreach (var scheme in power.ListSchemes())
+        {
+            if (scheme.Id != active && owned.Contains(scheme.Id))
+            {
+                success &= power.DeleteScheme(scheme.Id);
+            }
+        }
+
+        return success;
     }
 
     public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
@@ -305,21 +377,18 @@ public sealed class PowerPlanTweak : TweakBase
             return Result(TweakOutcome.Failed, "Không kích hoạt lại được Power Plan cũ.");
         }
 
-        // Remove only the schemes this app created (identified by the fixed suffix).
-        foreach (var s in power.ListSchemes())
-        {
-            if (s.Id != restoreTo && s.Name.EndsWith(OwnedSchemeSuffix, StringComparison.Ordinal))
-            {
-                power.DeleteScheme(s.Id);
-            }
-        }
-
+        var cleanupComplete = RemoveUnusedOwnedSchemes(power, snapshot.OwnedPowerSchemeIds, restoreTo);
         if (snapshot.Data.TryGetValue("ActiveOverlay", out var overlayText) && Guid.TryParse(overlayText, out var origOverlay))
         {
             if (!power.SetActiveOverlayScheme(origOverlay))
             {
                 return Result(TweakOutcome.Failed, "Đã khôi phục Power Plan nhưng không đặt lại được Power Overlay cũ.");
             }
+        }
+
+        if (!cleanupComplete)
+        {
+            return Result(TweakOutcome.Failed, "Đã khôi phục Power Plan cũ. Vẫn còn bản Power Plan do app tạo chưa dọn được.");
         }
 
         return Reverted($"Đã kích hoạt lại {NameOf(schemes, restoreTo)}.");
@@ -408,18 +477,8 @@ public sealed class CoreParkingTweak : TweakBase
         var active = power.GetActiveScheme();
         if (active is not null)
         {
-            snapshot.Data["Scheme"] = active.Value.ToString();
-            var minCores = power.ReadAcValueIndex(active.Value, PowerGuids.SubProcessor, PowerGuids.ProcessorCoreParkingMinCores);
-            if (minCores is not null)
-            {
-                snapshot.Data["MinCores"] = minCores.Value.ToString(CultureInfo.InvariantCulture);
-            }
-
-            var boostMode = power.ReadAcValueIndex(active.Value, PowerGuids.SubProcessor, PowerGuids.ProcessorPerformanceBoostMode);
-            if (boostMode is not null)
-            {
-                snapshot.Data["BoostMode"] = boostMode.Value.ToString(CultureInfo.InvariantCulture);
-            }
+            CaptureAcPowerValue(context, snapshot, active.Value, PowerGuids.SubProcessor, PowerGuids.ProcessorCoreParkingMinCores);
+            CaptureAcPowerValue(context, snapshot, active.Value, PowerGuids.SubProcessor, PowerGuids.ProcessorPerformanceBoostMode);
         }
 
         return snapshot;
@@ -434,8 +493,8 @@ public sealed class CoreParkingTweak : TweakBase
             return Result(TweakOutcome.Failed, "Không đọc được Power Plan đang dùng.");
         }
 
-        var minCores = power.ReadAcValueIndex(active.Value, PowerGuids.SubProcessor, PowerGuids.ProcessorCoreParkingMinCores);
-        var boostMode = power.ReadAcValueIndex(active.Value, PowerGuids.SubProcessor, PowerGuids.ProcessorPerformanceBoostMode);
+        var minCores = GetCapturedAcPowerValue(context, active.Value, PowerGuids.SubProcessor, PowerGuids.ProcessorCoreParkingMinCores);
+        var boostMode = GetCapturedAcPowerValue(context, active.Value, PowerGuids.SubProcessor, PowerGuids.ProcessorPerformanceBoostMode);
         if (minCores is null && boostMode is null)
         {
             return Result(TweakOutcome.Skipped, "Plan hiện tại không có thiết lập Core Parking / Processor Boost.");
@@ -481,32 +540,10 @@ public sealed class CoreParkingTweak : TweakBase
             : Result(TweakOutcome.Failed, "powrprof không ghi được một phần thiết lập CPU.", changes);
     }
 
-    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
-    {
-        if (!snapshot.Data.TryGetValue("Scheme", out var schemeText) || !Guid.TryParse(schemeText, out var scheme))
-        {
-            return Reverted("Không có giá trị gốc để ghi lại.");
-        }
-
-        var power = context.Services.Power;
-        if (power.ListSchemes().All(s => s.Id != scheme))
-        {
-            return Reverted("Power Plan gốc không còn tồn tại — bỏ qua.");
-        }
-
-        var ok = true;
-        if (snapshot.Data.TryGetValue("MinCores", out var coresText) && uint.TryParse(coresText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var origCores))
-        {
-            ok &= power.WriteAcValueIndex(scheme, PowerGuids.SubProcessor, PowerGuids.ProcessorCoreParkingMinCores, origCores);
-        }
-
-        if (snapshot.Data.TryGetValue("BoostMode", out var boostText) && uint.TryParse(boostText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var origBoost))
-        {
-            ok &= power.WriteAcValueIndex(scheme, PowerGuids.SubProcessor, PowerGuids.ProcessorPerformanceBoostMode, origBoost);
-        }
-
-        return ok ? Reverted() : Result(TweakOutcome.Failed, "Không ghi lại được thiết lập Core Parking / Boost gốc.");
-    }
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot) =>
+        RevertAcPowerValues(context, snapshot, PowerGuids.SubProcessor,
+            (PowerGuids.ProcessorCoreParkingMinCores, "MinCores"),
+            (PowerGuids.ProcessorPerformanceBoostMode, "BoostMode"));
 
     public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
 }
