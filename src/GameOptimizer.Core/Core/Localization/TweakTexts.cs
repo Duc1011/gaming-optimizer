@@ -46,8 +46,8 @@ public static class TweakTexts
 
         ["cpu.globaltimer"] = new(
             "Timer Resolution toàn cục (Windows 11)",
-            "Từ Windows 10 2004, yêu cầu độ phân giải timer (timeBeginPeriod) chỉ còn hiệu lực cho tiến trình gọi nó; Windows 11 còn bỏ qua yêu cầu của cửa sổ bị che/thu nhỏ. Bật mục này để yêu cầu 0.5 ms của Gaming Boost có hiệu lực toàn hệ thống (khóa GlobalTimerResolutionRequests, Windows 11 / Server 2022+). Lợi ích frametime tùy game; tốn điện hơn nên chỉ bật khi cắm sạc.",
-            @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\kernel → GlobalTimerResolutionRequests = 1 (DWORD). Chỉ có tác dụng khi Gaming Boost đang bật (tự nhả khi chạy pin). Cần khởi động lại."),
+            "Cho phép Windows xử lý yêu cầu độ phân giải timer trên toàn hệ thống. Giá trị timer thực tế được hiển thị trong bảng Trước / Sau.",
+            @"GlobalTimerResolutionRequests = 1. Cần khởi động lại sau khi đổi."),
 
         // ---- GPU & Graphics ------------------------------------------------------------------
 
@@ -124,9 +124,9 @@ public static class TweakTexts
             @"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile → SystemResponsiveness = 10. Tasks\Games → Scheduling Category = High. Cần khởi động lại để MMCSS nạp lại."),
 
         ["mem.standby"] = new(
-            "Dọn Standby Memory (theo ngưỡng thông minh)",
+            "Dọn bộ nhớ Standby một lần",
             "Giải phóng bộ nhớ Standby (cache) thành RAM trống thật sự khi RAM trống thấp — giảm khựng giữa trận trên máy ≤16 GB RAM. Không đụng Pagefile, không ép working set ứng dụng.",
-            "NtSetSystemInformation(SystemMemoryListInformation = 80, MemoryPurgeStandbyList = 4) với quyền SeProfileSingleProcessPrivilege. Tác vụ một lần; tự động hóa theo ngưỡng khi bật Gaming Boost."),
+            "NtSetSystemInformation(SystemMemoryListInformation = 80, MemoryPurgeStandbyList = 4) với quyền SeProfileSingleProcessPrivilege. Chạy một lần khi bạn yêu cầu."),
 
         // ---- Storage & OS Background (FPS Impact) --------------------------------------------
 
@@ -192,6 +192,36 @@ public static class TweakTexts
             "Mạng / Ping (không tăng FPS): Xóa cache DNS và bảng ARP của card mạng đang dùng — sửa lỗi phân giải tên miền / IP cũ.",
             "dnsapi!DnsFlushResolverCache (dự phòng: ipconfig /flushdns) và iphlpapi!FlushIpNetTable(ifIndex). Tác vụ một lần. Không ảnh hưởng FPS."),
     };
+
+    public static string RegistryState(string id, IReadOnlyList<RegValue?> values, int matched)
+    {
+        var number = values.FirstOrDefault()?.AsNumber;
+        var allMatch = matched == values.Count;
+        var progress = $"{matched}/{values.Count} thiết lập khớp";
+        return id switch
+        {
+            "gpu.hags" or "gpu.hags.off" => number switch
+            {
+                1 => "HAGS tắt",
+                2 => "HAGS bật",
+                _ => "HAGS theo mặc định Windows",
+            },
+            "cpu.gamemode" => allMatch ? "Game Mode bật" : "Game Mode tắt",
+            "gpu.gamedvr" => allMatch ? "Ghi hình nền tắt" : $"Ghi hình nền · {progress} với cấu hình tắt",
+            "cpu.globaltimer" => allMatch ? "Yêu cầu timer toàn cục bật" : "Yêu cầu timer toàn cục chưa bật",
+            "cpu.powerthrottling" => allMatch ? "Power Throttling tắt" : "Power Throttling theo Windows",
+            "cpu.priority" => allMatch ? "Ưu tiên cửa sổ trước" : "Chưa xác nhận ưu tiên cửa sổ trước",
+            "sys.trim" => allMatch ? "TRIM bật" : "TRIM tắt",
+            "gpu.mpo" => allMatch ? "MPO được đặt tắt" : "MPO do Windows quản lý",
+            "gpu.amdulps" when allMatch => "AMD ULPS tắt",
+            "gpu.msi" when allMatch => "MSI bật trên các thiết bị hỗ trợ",
+            "net.throttling" => allMatch ? "Giới hạn mạng tắt" : "Giới hạn mạng theo Windows",
+            "net.nagle" => allMatch ? "ACK tức thì bật" : "ACK theo cấu hình mạng hiện tại",
+            "sys.visualfx" when allMatch => "Đã giảm hiệu ứng giao diện",
+            "mem.mmcss" when allMatch => "MMCSS · Games High · SystemResponsiveness 10%",
+            _ => progress,
+        };
+    }
 
     public static TweakText Get(string id) =>
         Vi.TryGetValue(id, out var text) ? text : new TweakText(id, string.Empty, string.Empty);

@@ -75,7 +75,7 @@
     <sys:String x:Key="Str.GamePref.BenchmarkGuide">Dùng CapFrameX hoặc PresentMon đo đúng tệp .exe của game. So FPS trung bình và 1% low qua cùng một đoạn chơi, sau khi máy ổn định nhiệt.</sys:String>
 
     <sys:String x:Key="Str.Tweaks.Title">HẠNG MỤC TỐI ƯU</sys:String>
-    <sys:String x:Key="Str.Tweaks.CustomHint">Chọn "Tùy chỉnh" để bật/tắt từng mục · Nhóm Mạng / Ping (không tăng FPS) tách riêng ở cuối.</sys:String>
+    <sys:String x:Key="Str.Tweaks.CustomHint">“Đã chọn” là mục sẽ được kiểm tra khi bấm tối ưu. Chọn “Tùy chỉnh” để sửa danh sách. Bấm “Đo lại” để cập nhật giá trị trên máy.</sys:String>
 
     <sys:String x:Key="Str.Log.Title">NHẬT KÝ THỜI GIAN THỰC</sys:String>
     <sys:String x:Key="Str.Log.OpenFolder">Mở thư mục log</sys:String>

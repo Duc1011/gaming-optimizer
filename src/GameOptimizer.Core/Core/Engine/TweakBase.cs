@@ -366,14 +366,11 @@ public abstract class RegistryTweakBase : TweakBase
         }
 
         var required = Required(targets);
-        var pending = required.Count(t => !IsEquivalent(t, Read(context, t)));
-        if (pending > 0)
-        {
-            return new TweakState(false, $"{pending}/{required.Count} giá trị chưa tối ưu");
-        }
-
-        var optionalNote = DescribeOptional(context, targets);
-        return new TweakState(true, "Đã tối ưu" + optionalNote);
+        var values = required.Select(target => Read(context, target)).ToArray();
+        var matched = required.Where((target, index) => IsEquivalent(target, values[index])).Count();
+        var optimal = matched == required.Count;
+        var summary = TweakTexts.RegistryState(Id, values, matched);
+        return new TweakState(optimal, optimal ? summary + DescribeOptional(context, targets) : summary);
     }
 
     /// <summary>Short note about best-effort targets that are not (or cannot be) set.</summary>

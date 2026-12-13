@@ -47,68 +47,38 @@
                 <DataTrigger Binding="{Binding IsNetworkOnly}" Value="True">
                     <Setter Property="BorderBrush" Value="#224F8CFF" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding ApplyStatusKind}" Value="ok">
-                    <Setter Property="BorderBrush" Value="#662EE6A6" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding ApplyStatusKind}" Value="pending">
+                <DataTrigger Binding="{Binding WillRestore}" Value="True">
                     <Setter Property="BorderBrush" Value="#66F5B547" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
 
-        <!-- Per-tweak "✓ Đã áp dụng" / "Chưa áp dụng" / "Chờ khởi động lại" badge -->
-        <Style x:Key="ApplyStatusBadge" TargetType="Border">
-            <Setter Property="CornerRadius" Value="6" />
-            <Setter Property="Padding" Value="7,2" />
-            <Setter Property="HorizontalAlignment" Value="Right" />
-            <Setter Property="Background" Value="{StaticResource Brush.Surface3}" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding ApplyStatusKind}" Value="ok">
-                    <Setter Property="Background" Value="{StaticResource Brush.AccentSoft}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding ApplyStatusKind}" Value="pending">
-                    <Setter Property="Background" Value="{StaticResource Brush.WarnSoft}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding ApplyStatusKind}" Value="task">
-                    <Setter Property="Background" Value="#1A4F8CFF" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding ApplyStatusKind}" Value="na">
-                    <Setter Property="Background" Value="Transparent" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
-
-        <Style x:Key="ApplyStatusText" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="10.5" />
+        <Style x:Key="SelectionLabel" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11.5" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Foreground" Value="{StaticResource Brush.Muted}" />
             <Style.Triggers>
-                <DataTrigger Binding="{Binding ApplyStatusKind}" Value="ok">
+                <DataTrigger Binding="{Binding IsSelected}" Value="True">
                     <Setter Property="Foreground" Value="{StaticResource Brush.Accent}" />
                 </DataTrigger>
-                <DataTrigger Binding="{Binding ApplyStatusKind}" Value="pending">
+                <DataTrigger Binding="{Binding WillRestore}" Value="True">
                     <Setter Property="Foreground" Value="{StaticResource Brush.Warn}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding ApplyStatusKind}" Value="task">
-                    <Setter Property="Foreground" Value="{StaticResource Brush.Blue}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
 
-        <Style x:Key="RebootStatusText" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="10.5" />
-            <Setter Property="HorizontalAlignment" Value="Right" />
-            <Setter Property="TextAlignment" Value="Right" />
+        <Style x:Key="TweakValue" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource Brush.Blue}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="TextWrapping" Value="Wrap" />
-            <Setter Property="MaxWidth" Value="120" />
-            <Setter Property="Margin" Value="0,5,0,0" />
-            <Setter Property="Foreground" Value="{StaticResource Brush.Muted}" />
+            <Setter Property="Margin" Value="0,4,0,0" />
             <Style.Triggers>
-                <DataTrigger Binding="{Binding RebootStatusKind}" Value="pending">
+                <Trigger Property="Text" Value="">
+                    <Setter Property="Visibility" Value="Collapsed" />
+                </Trigger>
+                <DataTrigger Binding="{Binding IsAwaitingReboot}" Value="True">
                     <Setter Property="Foreground" Value="{StaticResource Brush.Warn}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding RebootStatusKind}" Value="ok">
-                    <Setter Property="Foreground" Value="{StaticResource Brush.Accent}" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -815,27 +785,37 @@
                                     <Border Style="{StaticResource TweakCard}" ToolTip="{Binding ToolTipText}">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <CheckBox Style="{StaticResource Switch}" IsChecked="{Binding IsSelected, Mode=TwoWay}"
-                                                      IsEnabled="{Binding IsEditable}" VerticalAlignment="Top" Margin="0,1,0,0" />
-                                            <StackPanel Grid.Column="1" Margin="12,0,10,0">
+                                            <StackPanel Margin="0,0,12,0">
                                                 <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap" />
-                                                <TextBlock Text="{Binding Description}" Style="{StaticResource MutedText}" Margin="0,3,0,0" />
+                                                <TextBlock Text="{Binding CurrentValueText}" Style="{StaticResource TweakValue}" />
+                                                <TextBlock Text="{Binding ActionText}" Style="{StaticResource TweakValue}"
+                                                           Foreground="{StaticResource Brush.Warn}" FontSize="11.5" />
                                                 <TextBlock Text="{Binding Reason}" Style="{StaticResource UnsupportedReason}" />
-                                                <TextBlock Text="{Binding StateText}" Foreground="{StaticResource Brush.Muted}" FontSize="11" Margin="0,4,0,0" Opacity="0.85" />
+                                                <TextBlock Text="{Binding Description}" Style="{StaticResource MutedText}" Margin="0,5,0,0" />
                                             </StackPanel>
-                                            <StackPanel Grid.Column="2" MinWidth="78">
-                                                <Border Style="{StaticResource RiskBadge}">
+                                            <StackPanel Grid.Column="1" HorizontalAlignment="Right">
+                                                <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                          Visibility="{Binding IsEditable, Converter={StaticResource BoolToVis}}"
+                                                          AutomationProperties.Name="{Binding Name}" HorizontalAlignment="Right">
+                                                    <TextBlock Text="{Binding SelectionText}" Style="{StaticResource SelectionLabel}" />
+                                                </CheckBox>
+                                                <TextBlock Text="{Binding SelectionText}" HorizontalAlignment="Right">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource SelectionLabel}">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsEditable}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Collapsed" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                                <Border Style="{StaticResource RiskBadge}" Margin="0,6,0,0">
                                                     <TextBlock Text="{Binding RiskText}" Style="{StaticResource RiskText}" />
                                                 </Border>
-                                                <Border Style="{StaticResource ApplyStatusBadge}" Margin="0,5,0,0">
-                                                    <TextBlock Text="{Binding ApplyStatusText}" Style="{StaticResource ApplyStatusText}" />
-                                                </Border>
-                                                <TextBlock Text="{Binding RebootStatusText}" Style="{StaticResource RebootStatusText}"
-                                                           Visibility="{Binding HasRebootStatus, Converter={StaticResource BoolToVis}}" />
                                             </StackPanel>
                                         </Grid>
                                     </Border>

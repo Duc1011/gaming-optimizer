@@ -11,6 +11,7 @@ using GameOptimizer.Core.Models;
 using GameOptimizer.Core.Safety;
 using GameOptimizer.Diagnostics;
 using GameOptimizer.Hardware;
+using GameOptimizer.Tweaks.Gpu;
 using GameOptimizer.Tweaks.Memory;
 using GameOptimizer.Tweaks.Network;
 using Microsoft.Win32;
@@ -1153,15 +1154,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             ? _state.PendingRebootTweakIds.Where(id => RebootTracker.IsApplyPending(_state, id)).ToHashSet(StringComparer.Ordinal)
             : new HashSet<string>(StringComparer.Ordinal);
 
+        var pendingUndo = PendingUndoIds();
         _presetProgress = PresetProgress.Compute(
             plan,
             id => _currentStates.TryGetValue(id, out var ok) && ok,
             id => awaiting.Contains(id),
-            PendingUndoIds().Count);
+            pendingUndo.Count);
 
+        bool WaitingForRestart(string id) => _state.PendingRebootTweakIds.Contains(id)
+            || _state.DeferredRevertTweakIds.Contains(id);
+
+        // Both HAGS actions describe the same Windows setting.
+        var hagsPending = WaitingForRestart(HagsTweak.TweakId) || WaitingForRestart(HagsOffTweak.TweakId);
         foreach (var item in Tweaks)
         {
-            item.IsAwaitingReboot = awaiting.Contains(item.Id);
+            item.WillRestore = pendingUndo.Contains(item.Id);
+            item.IsAwaitingReboot = item.Id is HagsTweak.TweakId or HagsOffTweak.TweakId
+                ? hagsPending : WaitingForRestart(item.Id);
         }
 
         if (!_statesLoaded)
@@ -1193,7 +1202,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     private string BuildHeroDoneDetail()
     {
-        var presetLine = $"Preset đang áp dụng: {TweakTexts.PresetName(_preset)}";
+        var presetLine = $"Chế độ đang chọn: {TweakTexts.PresetName(_preset)}";
         var timeLine = _state.LastAppliedUtc is { } t && HasBackup
             ? $"Tối ưu gần nhất: {t.ToLocalTime():HH:mm · dd/MM/yyyy}"
             : "Máy đã ở trạng thái tối ưu sẵn";

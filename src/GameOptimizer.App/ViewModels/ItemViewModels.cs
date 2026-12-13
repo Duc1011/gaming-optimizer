@@ -30,6 +30,7 @@ public sealed class TweakItemViewModel : ObservableObject
     private string _stateText = string.Empty;
     private bool _isOptimal;
     private bool _isAwaitingReboot;
+    private bool _willRestore;
 
     public TweakItemViewModel(ITweak tweak, int originalIndex = 0)
     {
@@ -79,7 +80,13 @@ public sealed class TweakItemViewModel : ObservableObject
     public bool IsSelected
     {
         get => _isSelected;
-        set => Set(ref _isSelected, value);
+        set
+        {
+            if (Set(ref _isSelected, value))
+            {
+                NotifyApplyStatus();
+            }
+        }
     }
 
     /// <summary>Only in Custom preset and only when the hardware supports it.</summary>
@@ -117,7 +124,13 @@ public sealed class TweakItemViewModel : ObservableObject
     public string StateText
     {
         get => _stateText;
-        set => Set(ref _stateText, value);
+        set
+        {
+            if (Set(ref _stateText, value))
+            {
+                NotifyApplyStatus();
+            }
+        }
     }
 
     public bool IsOptimal
@@ -132,7 +145,7 @@ public sealed class TweakItemViewModel : ObservableObject
         }
     }
 
-    /// <summary>Applied in a previous run and still waiting for a reboot to take full effect.</summary>
+    /// <summary>The saved setting is pending a restart after apply or restore.</summary>
     public bool IsAwaitingReboot
     {
         get => _isAwaitingReboot;
@@ -145,45 +158,38 @@ public sealed class TweakItemViewModel : ObservableObject
         }
     }
 
-    /// <summary>"ok" | "pending" | "todo" | "task" | "na" — drives the status badge color.</summary>
-    public string ApplyStatusKind =>
-        !IsSupported ? "na"
-        : IsStateless ? "task"
-        : IsAwaitingReboot ? "pending"
-        : IsOptimal ? "ok"
-        : "todo";
-
-    /// <summary>
-    /// The badge alone carries the reboot wait, so the card never shows "chờ khởi động lại" twice. Awaiting a reboot
-    /// while optimal = applied, waiting to take effect; awaiting while NOT optimal = restored, waiting to finish.
-    /// </summary>
-    public string ApplyStatusText => ApplyStatusKind switch
+    public bool WillRestore
     {
-        "ok" => "✓ Đã áp dụng",
-        "pending" => IsOptimal ? "⏳ Đã áp dụng · chờ khởi động lại để có hiệu lực" : "↺ Đã khôi phục · chờ khởi động lại để hoàn tất",
-        "task" => "Tác vụ dọn dẹp · chạy mỗi lần",
-        "na" => "Không áp dụng",
-        _ => "Chưa áp dụng",
-    };
+        get => _willRestore;
+        set
+        {
+            if (Set(ref _willRestore, value))
+            {
+                NotifyApplyStatus();
+            }
+        }
+    }
 
-    /// <summary>Second line, only for tweaks needing a reboot and only when the badge does not already say it.</summary>
-    public string RebootStatusText =>
-        !RequiresReboot || !IsSupported || IsStateless || IsAwaitingReboot ? string.Empty
-        : IsOptimal ? "Đã có hiệu lực"
-        : "Cần khởi động lại sau khi áp dụng";
+    public string SelectionText => WillRestore ? "Sẽ hoàn tác"
+        : !IsSupported ? "Không hỗ trợ"
+        : IsSelected ? "Đã chọn" : "Không chọn";
 
-    /// <summary>"pending" | "ok" | "todo"</summary>
-    public string RebootStatusKind => IsAwaitingReboot ? "pending" : IsOptimal ? "ok" : "todo";
+    public string CurrentValueText => !IsSupported ? string.Empty
+        : IsStateless ? "Tác vụ một lần"
+        : StateText.Length == 0 ? "Đang kiểm tra…"
+        : IsAwaitingReboot ? $"Cấu hình đã lưu · {StateText}"
+        : $"Trên máy · {StateText}";
 
-    public bool HasRebootStatus => RebootStatusText.Length > 0;
+    public string ActionText => IsAwaitingReboot ? "Chờ khởi động lại để hoàn tất"
+        : WillRestore ? "Sẽ trả về giá trị đã sao lưu khi bấm tối ưu"
+        : IsSelected && IsSupported && RequiresReboot && !IsOptimal && StateText.Length > 0
+            ? "Cần khởi động lại sau khi thay đổi" : string.Empty;
 
     private void NotifyApplyStatus()
     {
-        OnPropertyChanged(nameof(ApplyStatusKind));
-        OnPropertyChanged(nameof(ApplyStatusText));
-        OnPropertyChanged(nameof(RebootStatusText));
-        OnPropertyChanged(nameof(RebootStatusKind));
-        OnPropertyChanged(nameof(HasRebootStatus));
+        OnPropertyChanged(nameof(SelectionText));
+        OnPropertyChanged(nameof(CurrentValueText));
+        OnPropertyChanged(nameof(ActionText));
     }
 }
 

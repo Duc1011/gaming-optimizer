@@ -238,14 +238,14 @@ public sealed class GpuShaderCacheTweak : TweakBase
     /// A cache of at least 10 GB (or Unlimited) is the goal. The exact target (10 GB vs Unlimited) depends on free
     /// disk space at apply time, which fluctuates after reboots — so state/verify accept any size &gt;= 10 GB.
     /// </summary>
-    /// <summary>≥10 GB is acceptable; Unlimited (0xFFFFFFFF) is the largest uint, so it is included.</summary>
+    /// <summary>≥10 GB is acceptable; Unlimited is the largest uint, so it is included.</summary>
     internal static bool IsAcceptableNvidiaCacheSize(uint? size) => size >= NvApiConstants.ShaderCache10Gb;
 
     private static string FormatNvidiaSize(uint? value) => value switch
     {
         null => "(mặc định driver)",
         NvApiConstants.ShaderCacheDriverDefault => "Mặc định driver (0)",
-        NvApiConstants.ShaderCacheUnlimited => "Unlimited (0xFFFFFFFF)",
+        NvApiConstants.ShaderCacheUnlimited => "Unlimited",
         _ => $"{value.Value} MB",
     };
 
@@ -263,7 +263,13 @@ public sealed class GpuShaderCacheTweak : TweakBase
             var enabled = nv.GetBaseProfileDword(NvApiConstants.ShaderDiskCacheId);
             var size = nv.GetBaseProfileDword(NvApiConstants.ShaderDiskCacheMaxSizeId);
             var ok = enabled == 1u && IsAcceptableNvidiaCacheSize(size);
-            return new TweakState(ok, $"NVIDIA Shader Cache: {(enabled == 1u ? "Bật" : enabled?.ToString(CultureInfo.InvariantCulture) ?? "mặc định")} · {FormatNvidiaSize(size)}");
+            var summary = enabled switch
+            {
+                0 => "NVIDIA Shader Cache tắt",
+                1 => $"NVIDIA Shader Cache bật · {FormatNvidiaSize(size)}",
+                _ => "Chưa xác định trạng thái NVIDIA Shader Cache",
+            };
+            return new TweakState(ok, summary);
         }
 
         if (gpu is { IsIntegrated: false, Vendor: GpuVendor.Amd })
@@ -1152,9 +1158,9 @@ public sealed class PcieAspmTweak : PowerSettingTweakBase
 
     protected override string Describe(uint? value) => value switch
     {
-        0 => "Off",
-        1 => "Moderate",
-        2 => "Maximum savings",
+        0 => "Tắt",
+        1 => "Bật · tiết kiệm vừa",
+        2 => "Bật · tiết kiệm tối đa",
         null => "?",
         _ => value.Value.ToString(CultureInfo.InvariantCulture),
     };

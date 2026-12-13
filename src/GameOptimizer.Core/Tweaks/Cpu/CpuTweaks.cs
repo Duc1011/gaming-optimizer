@@ -695,9 +695,9 @@ public sealed class LaptopCoolTweak : PowerSettingTweakBase
     {
         0 => "Tắt (0)",
         1 => "Bật (1)",
-        2 => "Aggressive (2)",
-        3 => "Efficient Enabled (3)",
-        4 => "Efficient Aggressive (4)",
+        2 => "Bật · Aggressive (2)",
+        3 => "Bật · Efficient Enabled (3)",
+        4 => "Bật · Efficient Aggressive (4)",
         null => "?",
         _ => value.Value.ToString(CultureInfo.InvariantCulture),
     };
