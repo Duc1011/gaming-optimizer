@@ -25,6 +25,10 @@ public sealed class SafetyTests
         Assert.Equal(0, env.Power.Mutations, "power mutations during dry-run");
         Assert.Equal(0, env.Network.Mutations, "network mutations during dry-run");
         Assert.Equal(0, env.NvApi.Mutations, "nvapi mutations during dry-run");
+        Assert.Equal(0, env.ServiceController.Mutations, "service mutations during dry-run");
+        Assert.Equal(0, env.ScheduledTasks.Mutations, "scheduled task mutations during dry-run");
+        Assert.Equal(0, env.LsaPrivileges.Mutations, "LSA privilege mutations during dry-run");
+        Assert.Equal(0, env.SystemCommands.Mutations, "system command mutations during dry-run");
         Assert.Equal(0, env.Native.Purges, "standby purges during dry-run");
         Assert.Equal(0, env.Native.VisualEffectsCalls, "visual effects API calls during dry-run");
         Assert.Equal(0, env.Native.BroadcastCalls, "WM_SETTINGCHANGE broadcasts during dry-run");
@@ -49,6 +53,14 @@ public sealed class SafetyTests
         Assert.Equal(0, env.Registry.WriteCount, "rogue write reached the registry");
         Assert.Throws<DryRunViolationException>(() =>
             env.Services.AsReadOnly().Registry.SetValue(RegHive.LocalMachine, "x", "y", RegValue.DWord(1)));
+        Assert.Throws<DryRunViolationException>(() =>
+            env.Services.AsReadOnly().ServiceController.SetStartType("DiagTrack", GameOptimizer.Core.Contracts.WindowsServiceStartType.Disabled));
+        Assert.Throws<DryRunViolationException>(() =>
+            env.Services.AsReadOnly().ScheduledTasks.SetEnabled(@"\Test", false));
+        Assert.Throws<DryRunViolationException>(() =>
+            env.Services.AsReadOnly().LsaPrivileges.GrantPrivilege("SeLockMemoryPrivilege"));
+        Assert.Throws<DryRunViolationException>(() =>
+            env.Services.AsReadOnly().SystemCommands.SetBcdValue("disabledynamictick", "yes"));
     }
 
     [Test]
@@ -58,6 +70,10 @@ public sealed class SafetyTests
         var regBefore = env.Registry.Dump();
         var powerBefore = env.Power.Dump();
         var nvBefore = env.NvApi.Dump();
+        var svcBefore = env.ServiceController.Dump();
+        var tasksBefore = env.ScheduledTasks.Dump();
+        var lsaBefore = env.LsaPrivileges.Dump();
+        var cmdBefore = env.SystemCommands.Dump();
 
         var apply = env.Run(UserPreset.Custom, dryRun: false, custom: SelectCompatibleTweaks(env));
         Assert.Equal(0, apply.Count(TweakOutcome.Failed), "apply failures: " + string.Join(" | ", apply.Results.Where(r => r.Outcome == TweakOutcome.Failed).Select(r => r.TweakId + ":" + r.Message)));
@@ -65,10 +81,14 @@ public sealed class SafetyTests
         Assert.True(env.Backup.HasBackup, "no baseline written");
 
         var restore = env.Orchestrator.Restore(env.Profile);
-        Assert.Equal(0, restore.Count(TweakOutcome.Failed), "restore failures");
+        Assert.Equal(0, restore.Count(TweakOutcome.Failed), "restore failures: " + string.Join(" | ", restore.Results.Where(r => r.Outcome == TweakOutcome.Failed).Select(r => r.TweakId + ":" + r.Message)));
         Assert.Equal(regBefore, env.Registry.Dump(), "registry not restored exactly");
         Assert.Equal(powerBefore, env.Power.Dump(), "power state not restored exactly");
         Assert.Equal(nvBefore, env.NvApi.Dump(), "nvapi state not restored exactly");
+        Assert.Equal(svcBefore, env.ServiceController.Dump(), "services not restored exactly");
+        Assert.Equal(tasksBefore, env.ScheduledTasks.Dump(), "scheduled tasks not restored exactly");
+        Assert.Equal(lsaBefore, env.LsaPrivileges.Dump(), "LSA privileges not restored exactly");
+        Assert.Equal(cmdBefore, env.SystemCommands.Dump(), "system commands not restored exactly");
         Assert.Equal("disabled", env.Network.AutoTuning, "autotuning restored");
         Assert.Equal(false, env.Network.Rss, "RSS restored");
         Assert.False(env.Backup.HasBackup, "baseline should be archived after full restore");

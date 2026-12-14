@@ -66,6 +66,10 @@ public static class ServiceFactory
         var nvApi = new NvApiDrsService();
         var processBoost = new WindowsProcessBoostService();
         var machinePolicy = new WindowsMachinePolicyService(runner);
+        var serviceController = new WindowsServiceController();
+        var scheduledTasks = new WindowsScheduledTaskService(runner);
+        var lsaPrivileges = new WindowsLsaPrivilegeService();
+        var systemCommands = new WindowsSystemCommandService(runner);
         var services = new SystemServices(
             registry,
             new WindowsPowerService(),
@@ -73,12 +77,16 @@ public static class ServiceFactory
             native,
             isReadOnly: false,
             nvApi: nvApi,
-            machinePolicy: machinePolicy);
+            machinePolicy: machinePolicy,
+            serviceController: serviceController,
+            scheduledTasks: scheduledTasks,
+            lsaPrivileges: lsaPrivileges,
+            systemCommands: systemCommands);
 
         var catalog = TweakCatalog.CreateDefault();
         var backup = new JsonBackupStore(Path.Combine(dataDir, "backups"));
         var orchestrator = new TweakOrchestrator(catalog, services, backup, log, new RestorePointService(runner, registry));
-        var boost = new GamingBoostService(native, log, processBoost);
+        var boost = new GamingBoostService(native, log, processBoost, serviceController);
 
         return new AppServices
         {

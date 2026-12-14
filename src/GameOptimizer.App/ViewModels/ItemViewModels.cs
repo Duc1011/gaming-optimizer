@@ -52,7 +52,15 @@ public sealed class TweakItemViewModel : ObservableObject
 
     public RiskLevel Risk => Tweak.RiskLevel;
 
-    public string RiskText => TweakTexts.RiskName(Tweak.RiskLevel);
+    public bool IsAdvanced => Tweak.RiskLevel == RiskLevel.Advanced;
+
+    public string RiskText => Tweak.RiskLevel == RiskLevel.Advanced
+        ? "⚠ Chuyên sâu"
+        : TweakTexts.RiskName(Tweak.RiskLevel);
+
+    public string AdvancedWarningText => IsAdvanced
+        ? "⚠ Mục Chuyên sâu — đọc kỹ cảnh báo Anti-Cheat / bảo mật trước khi bật."
+        : string.Empty;
 
     public TweakCategory Category => Tweak.Category;
 
@@ -75,7 +83,10 @@ public sealed class TweakItemViewModel : ObservableObject
 
     public bool IsStateless => Tweak.IsStateless;
 
-    public string ToolTipText => $"{Description}\n\nKỹ thuật: {TechnicalDetail}" + (IsSupported ? string.Empty : $"\n\nKhông áp dụng: {Reason}");
+    public string ToolTipText =>
+        (IsAdvanced ? "⚠ MỤC CHUYÊN SÂU — Đọc kỹ rủi ro Anti-Cheat, bảo mật và ổn định trước khi bật!\n\n" : string.Empty)
+        + $"{Description}\n\nKỹ thuật: {TechnicalDetail}"
+        + (IsSupported ? string.Empty : $"\n\nKhông áp dụng: {Reason}");
 
     public bool IsSelected
     {

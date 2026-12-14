@@ -500,6 +500,14 @@ public sealed class FakeProcessBoost : IProcessBoostService
 
     public Dictionary<int, long> Identities { get; } = new();
 
+    public CpuSetTopology? CpuSetTopology { get; set; }
+
+    public Dictionary<int, uint[]?> DefaultCpuSets { get; } = new();
+
+    public Dictionary<int, int> IoPriorities { get; } = new();
+
+    public Dictionary<int, int> PagePriorities { get; } = new();
+
     public ForegroundProcessInfo? GetForegroundProcess() => Foreground;
 
     public IReadOnlyList<BackgroundCpuSample> SampleBackgroundCpu() => Running;
@@ -536,6 +544,286 @@ public sealed class FakeProcessBoost : IProcessBoostService
         EcoQos[processId] = enabled;
         return true;
     }
+
+    public CpuSetTopology? GetCpuSetTopology() => CpuSetTopology;
+
+    public bool SetProcessDefaultCpuSets(int processId, uint[]? cpuSetIds, long expectedIdentity)
+    {
+        if (GetProcessIdentity(processId) != expectedIdentity)
+        {
+            return false;
+        }
+
+        DefaultCpuSets[processId] = cpuSetIds is { Length: > 0 } ? cpuSetIds.ToArray() : null;
+        return true;
+    }
+
+    public int? GetIoPriority(int processId) =>
+        IoPriorities.TryGetValue(processId, out var p) ? p : GameOptimizer.Core.Engine.ProcessBoostRules.IoPriorityNormal;
+
+    public bool SetIoPriority(int processId, int ioPriority, long expectedIdentity)
+    {
+        if (GetProcessIdentity(processId) != expectedIdentity)
+        {
+            return false;
+        }
+
+        IoPriorities[processId] = ioPriority;
+        return true;
+    }
+
+    public int? GetPagePriority(int processId) =>
+        PagePriorities.TryGetValue(processId, out var p) ? p : GameOptimizer.Core.Engine.ProcessBoostRules.PagePriorityNormal;
+
+    public bool SetPagePriority(int processId, int pagePriority, long expectedIdentity)
+    {
+        if (GetProcessIdentity(processId) != expectedIdentity)
+        {
+            return false;
+        }
+
+        PagePriorities[processId] = pagePriority;
+        return true;
+    }
+}
+
+public sealed class FakeServiceController : IWindowsServiceController
+{
+    public Dictionary<string, (WindowsServiceStartType StartType, bool Running)> Services { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public int Mutations { get; private set; }
+
+    public FakeServiceController Seed(string name, WindowsServiceStartType startType, bool running)
+    {
+        Services[name] = (startType, running);
+        return this;
+    }
+
+    public bool Exists(string serviceName) => Services.ContainsKey(serviceName);
+
+    public WindowsServiceStartType? GetStartType(string serviceName) =>
+        Services.TryGetValue(serviceName, out var s) ? s.StartType : null;
+
+    public bool SetStartType(string serviceName, WindowsServiceStartType startType)
+    {
+        if (!Services.TryGetValue(serviceName, out var s))
+        {
+            return false;
+        }
+
+        Mutations++;
+        Services[serviceName] = (startType, s.Running);
+        return true;
+    }
+
+    public bool IsRunning(string serviceName) =>
+        Services.TryGetValue(serviceName, out var s) && s.Running;
+
+    public bool Stop(string serviceName, TimeSpan? timeout = null)
+    {
+        if (!Services.TryGetValue(serviceName, out var s))
+        {
+            return false;
+        }
+
+        Mutations++;
+        Services[serviceName] = (s.StartType, false);
+        return true;
+    }
+
+    public bool Start(string serviceName, TimeSpan? timeout = null)
+    {
+        if (!Services.TryGetValue(serviceName, out var s))
+        {
+            return false;
+        }
+
+        Mutations++;
+        Services[serviceName] = (s.StartType, true);
+        return true;
+    }
+
+    public string Dump() =>
+        string.Join(";", Services.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key}={kv.Value.StartType}:{(kv.Value.Running ? 1 : 0)}"));
+}
+
+public sealed class FakeScheduledTaskService : IScheduledTaskService
+{
+    public Dictionary<string, bool> Tasks { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public int Mutations { get; private set; }
+
+    public FakeScheduledTaskService Seed(string taskPath, bool enabled)
+    {
+        Tasks[taskPath] = enabled;
+        return this;
+    }
+
+    public bool? IsEnabled(string taskPath) =>
+        Tasks.TryGetValue(taskPath, out var enabled) ? enabled : null;
+
+    public bool SetEnabled(string taskPath, bool enabled)
+    {
+        if (!Tasks.ContainsKey(taskPath))
+        {
+            return false;
+        }
+
+        Mutations++;
+        Tasks[taskPath] = enabled;
+        return true;
+    }
+
+    public string Dump() =>
+        string.Join(";", Tasks.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key}={(kv.Value ? 1 : 0)}"));
+}
+
+public sealed class FakeLsaPrivilegeService : ILsaPrivilegeService
+{
+    public HashSet<string> Privileges { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public int Mutations { get; private set; }
+
+    public bool FailWrites { get; set; }
+
+    public bool HasPrivilege(string privilegeName) => Privileges.Contains(privilegeName);
+
+    public bool GrantPrivilege(string privilegeName)
+    {
+        if (FailWrites)
+        {
+            return false;
+        }
+
+        Mutations++;
+        Privileges.Add(privilegeName);
+        return true;
+    }
+
+    public bool RevokePrivilege(string privilegeName)
+    {
+        if (FailWrites)
+        {
+            return false;
+        }
+
+        Mutations++;
+        Privileges.Remove(privilegeName);
+        return true;
+    }
+
+    public string Dump() =>
+        string.Join(";", Privileges.OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+}
+
+public sealed class FakeSystemCommandService : ISystemCommandService
+{
+    public Dictionary<string, string> BcdValues { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public HashSet<string> DefenderExclusions { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public HashSet<string> CfgDisabledExes { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool? MemoryCompressionEnabled { get; set; } = true;
+
+    public int Mutations { get; private set; }
+
+    public bool FailWrites { get; set; }
+
+    public string? ReadBcdValue(string key) =>
+        BcdValues.TryGetValue(key, out var val) ? val : null;
+
+    public bool SetBcdValue(string key, string value)
+    {
+        if (FailWrites)
+        {
+            return false;
+        }
+
+        Mutations++;
+        BcdValues[key] = value;
+        return true;
+    }
+
+    public bool DeleteBcdValue(string key)
+    {
+        if (FailWrites)
+        {
+            return false;
+        }
+
+        Mutations++;
+        BcdValues.Remove(key);
+        return true;
+    }
+
+    public IReadOnlyList<string> GetDefenderExclusions() => DefenderExclusions.ToList();
+
+    public bool AddDefenderExclusion(string folderPath)
+    {
+        if (FailWrites)
+        {
+            return false;
+        }
+
+        Mutations++;
+        DefenderExclusions.Add(folderPath);
+        return true;
+    }
+
+    public bool RemoveDefenderExclusion(string folderPath)
+    {
+        if (FailWrites)
+        {
+            return false;
+        }
+
+        Mutations++;
+        DefenderExclusions.Remove(folderPath);
+        return true;
+    }
+
+    public bool? GetProcessCfgDisabled(string executableName) => CfgDisabledExes.Contains(executableName);
+
+    public bool SetProcessCfgDisabled(string executableName, bool disabled)
+    {
+        if (FailWrites)
+        {
+            return false;
+        }
+
+        Mutations++;
+        if (disabled)
+        {
+            CfgDisabledExes.Add(executableName);
+        }
+        else
+        {
+            CfgDisabledExes.Remove(executableName);
+        }
+
+        return true;
+    }
+
+    public bool? GetMemoryCompressionEnabled() => MemoryCompressionEnabled;
+
+    public bool SetMemoryCompressionEnabled(bool enabled)
+    {
+        if (FailWrites)
+        {
+            return false;
+        }
+
+        Mutations++;
+        MemoryCompressionEnabled = enabled;
+        return true;
+    }
+
+    public string Dump() =>
+        "bcd=" + string.Join(",", BcdValues.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key}:{kv.Value}"))
+        + "|def=" + string.Join(",", DefenderExclusions.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+        + "|cfg=" + string.Join(",", CfgDisabledExes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+        + "|comp=" + (MemoryCompressionEnabled?.ToString() ?? "null");
 }
 
 public sealed class FakeRestorePoint : IRestorePointService

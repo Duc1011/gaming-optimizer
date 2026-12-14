@@ -1,24 +1,34 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using GameOptimizer.Core.Constants;
 using GameOptimizer.Core.Contracts;
 using GameOptimizer.Core.Engine;
 using GameOptimizer.Core.Models;
+using GameOptimizer.Hardware;
+using Microsoft.Win32;
 
 namespace GameOptimizer.Core.Platform;
 
 /// <summary>
-/// Uses Windows scheduling APIs for process priority and EcoQoS. System and anti-cheat processes are excluded.
+/// Uses Windows scheduling APIs for process priority, EcoQoS, CPU Sets, and I/O &amp; Page priority.
+/// System and anti-cheat processes are strictly excluded.
 /// </summary>
 [SupportedOSPlatform("windows")]
 public sealed class WindowsProcessBoostService : IProcessBoostService
 {
     private const uint ProcessSetInformation = 0x0200;
     private const uint ProcessQueryLimitedInformation = 0x1000;
+    private const uint ProcessSetLimitedInformation = 0x2000;
     private const int ProcessPowerThrottlingInfoClass = 4;
     private const uint ProcessPowerThrottlingCurrentVersion = 1;
     private const uint ProcessPowerThrottlingExecutionSpeed = 0x1;
     private const uint MonitorDefaultToNearest = 2;
+    private const int ProcessIoPriorityInfoClass = 33;
+    private const int ProcessPagePriorityInfoClass = 39;
+
+    private bool _topologyCached;
+    private CpuSetTopology? _cachedTopology;
 
     public ForegroundProcessInfo? GetForegroundProcess()
     {
@@ -237,6 +247,264 @@ public sealed class WindowsProcessBoostService : IProcessBoostService
         }
     }
 
+    public CpuSetTopology? GetCpuSetTopology()
+    {
+        if (_topologyCached)
+        {
+            return _cachedTopology;
+        }
+
+        _topologyCached = true;
+        try
+        {
+            _cachedTopology = QueryCpuSetTopology();
+        }
+        catch
+        {
+            _cachedTopology = null;
+        }
+
+        return _cachedTopology;
+    }
+
+    private static CpuSetTopology? QueryCpuSetTopology()
+    {
+        uint needed = 0;
+        GetSystemCpuSetInformation(IntPtr.Zero, 0, out needed, IntPtr.Zero, 0);
+        if (needed == 0)
+        {
+            return null;
+        }
+
+        var buffer = Marshal.AllocHGlobal((int)needed);
+        try
+        {
+            if (!GetSystemCpuSetInformation(buffer, needed, out needed, IntPtr.Zero, 0))
+            {
+                return null;
+            }
+
+            var sets = new List<(uint Id, byte Llc, byte Eff)>();
+            var offset = 0;
+            while (offset + 20 <= needed)
+            {
+                var size = Marshal.ReadInt32(buffer, offset);
+                var type = Marshal.ReadInt32(buffer, offset + 4);
+                if (size <= 0)
+                {
+                    break;
+                }
+
+                if (type == 0) // CpuSetInformation
+                {
+                    var id = unchecked((uint)Marshal.ReadInt32(buffer, offset + 8));
+                    var llc = Marshal.ReadByte(buffer, offset + 16);
+                    var eff = Marshal.ReadByte(buffer, offset + 18);
+                    sets.Add((id, llc, eff));
+                }
+
+                offset += size;
+            }
+
+            if (sets.Count == 0)
+            {
+                return null;
+            }
+
+            var effClasses = sets.Select(s => s.Eff).Distinct().ToList();
+            if (effClasses.Count > 1)
+            {
+                var maxEff = effClasses.Max();
+                var pCores = sets.Where(s => s.Eff == maxEff).Select(s => s.Id).ToArray();
+                var eCores = sets.Where(s => s.Eff < maxEff).Select(s => s.Id).ToArray();
+                if (pCores.Length > 0 && eCores.Length > 0)
+                {
+                    return new CpuSetTopology(pCores, eCores, "Intel Hybrid P/E-Core");
+                }
+            }
+
+            var llcGroups = sets.Select(s => s.Llc).Distinct().OrderBy(x => x).ToList();
+            if (llcGroups.Count == 2 && IsDualCcdX3dHost())
+            {
+                // CCD0 (lowest LLC index) carries 3D V-Cache on Dual-CCD Ryzen X3D processors.
+                var vcacheLlc = llcGroups[0];
+                var primary = sets.Where(s => s.Llc == vcacheLlc).Select(s => s.Id).ToArray();
+                var secondary = sets.Where(s => s.Llc != vcacheLlc).Select(s => s.Id).ToArray();
+                if (primary.Length > 0 && secondary.Length > 0)
+                {
+                    return new CpuSetTopology(primary, secondary, "AMD Dual-CCD 3D V-Cache");
+                }
+            }
+
+            return null;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private static bool IsDualCcdX3dHost()
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(RegistryPaths.CentralProcessor0);
+            var name = key?.GetValue("ProcessorNameString") as string ?? string.Empty;
+            return HardwareRules.IsDualCcdX3D(name);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public bool SetProcessDefaultCpuSets(int processId, uint[]? cpuSetIds, long expectedIdentity)
+    {
+        if (IsProtectedPid(processId))
+        {
+            return false;
+        }
+
+        var handle = OpenProcess(ProcessSetLimitedInformation | ProcessQueryLimitedInformation, false, (uint)processId);
+        if (handle == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (ReadCreationTime(handle) != expectedIdentity)
+            {
+                return false;
+            }
+
+            var count = (uint)(cpuSetIds?.Length ?? 0);
+            return SetProcessDefaultCpuSetsNative(handle, count == 0 ? null : cpuSetIds, count);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return false;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    public int? GetIoPriority(int processId)
+    {
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)processId);
+        if (handle == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        try
+        {
+            var value = 0;
+            return NtQueryInformationProcessInt(handle, ProcessIoPriorityInfoClass, ref value, sizeof(int), out _) == 0
+                ? value
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    public bool SetIoPriority(int processId, int ioPriority, long expectedIdentity)
+    {
+        if (IsProtectedPid(processId) || ioPriority is < 0 or > 2)
+        {
+            return false;
+        }
+
+        var handle = OpenProcess(ProcessSetInformation | ProcessQueryLimitedInformation, false, (uint)processId);
+        if (handle == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (ReadCreationTime(handle) != expectedIdentity)
+            {
+                return false;
+            }
+
+            return NtSetInformationProcessInt(handle, ProcessIoPriorityInfoClass, ref ioPriority, sizeof(int)) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    public int? GetPagePriority(int processId)
+    {
+        var handle = OpenProcess(ProcessQueryLimitedInformation, false, (uint)processId);
+        if (handle == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        try
+        {
+            var value = 0;
+            return NtQueryInformationProcessInt(handle, ProcessPagePriorityInfoClass, ref value, sizeof(int), out _) == 0
+                ? value
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    public bool SetPagePriority(int processId, int pagePriority, long expectedIdentity)
+    {
+        if (IsProtectedPid(processId) || pagePriority is < 1 or > 5)
+        {
+            return false;
+        }
+
+        var handle = OpenProcess(ProcessSetInformation | ProcessQueryLimitedInformation, false, (uint)processId);
+        if (handle == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (ReadCreationTime(handle) != expectedIdentity)
+            {
+                return false;
+            }
+
+            return NtSetInformationProcessInt(handle, ProcessPagePriorityInfoClass, ref pagePriority, sizeof(int)) == 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
     private static long? ReadCreationTime(IntPtr handle) =>
         GetProcessTimes(handle, out var creation, out _, out _, out _) ? creation : null;
 
@@ -366,4 +634,33 @@ public sealed class WindowsProcessBoostService : IProcessBoostService
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetSystemCpuSetInformation(
+        IntPtr information,
+        uint bufferLength,
+        out uint returnedLength,
+        IntPtr process,
+        uint flags);
+
+    [DllImport("kernel32.dll", EntryPoint = "SetProcessDefaultCpuSets", SetLastError = true)]
+    private static extern bool SetProcessDefaultCpuSetsNative(
+        IntPtr process,
+        [In] uint[]? cpuSetIds,
+        uint cpuSetIdCount);
+
+    [DllImport("ntdll.dll", EntryPoint = "NtQueryInformationProcess")]
+    private static extern int NtQueryInformationProcessInt(
+        IntPtr processHandle,
+        int processInformationClass,
+        ref int processInformation,
+        int processInformationLength,
+        out int returnLength);
+
+    [DllImport("ntdll.dll", EntryPoint = "NtSetInformationProcess")]
+    private static extern int NtSetInformationProcessInt(
+        IntPtr processHandle,
+        int processInformationClass,
+        ref int processInformation,
+        int processInformationLength);
 }

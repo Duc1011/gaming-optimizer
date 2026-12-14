@@ -47,6 +47,10 @@
                 <DataTrigger Binding="{Binding IsNetworkOnly}" Value="True">
                     <Setter Property="BorderBrush" Value="#224F8CFF" />
                 </DataTrigger>
+                <DataTrigger Binding="{Binding Risk}" Value="Advanced">
+                    <Setter Property="Background" Value="#1B161B" />
+                    <Setter Property="BorderBrush" Value="#66F2616A" />
+                </DataTrigger>
                 <DataTrigger Binding="{Binding WillRestore}" Value="True">
                     <Setter Property="BorderBrush" Value="#66F5B547" />
                 </DataTrigger>
@@ -87,13 +91,17 @@
             <Setter Property="CornerRadius" Value="6" />
             <Setter Property="Padding" Value="7,2" />
             <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="Transparent" />
             <Setter Property="Background" Value="{StaticResource Brush.AccentSoft}" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding Risk}" Value="Moderate">
                     <Setter Property="Background" Value="{StaticResource Brush.WarnSoft}" />
+                    <Setter Property="BorderBrush" Value="#44F5B547" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Risk}" Value="Advanced">
-                    <Setter Property="Background" Value="{StaticResource Brush.DangerSoft}" />
+                    <Setter Property="Background" Value="#2BF2616A" />
+                    <Setter Property="BorderBrush" Value="#88F2616A" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -108,6 +116,21 @@
                 </DataTrigger>
                 <DataTrigger Binding="{Binding Risk}" Value="Advanced">
                     <Setter Property="Foreground" Value="{StaticResource Brush.Danger}" />
+                    <Setter Property="FontWeight" Value="Bold" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="AdvancedWarning" TargetType="TextBlock">
+            <Setter Property="Visibility" Value="Collapsed" />
+            <Setter Property="Foreground" Value="{StaticResource Brush.Danger}" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="Margin" Value="0,4,0,0" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsAdvanced}" Value="True">
+                    <Setter Property="Visibility" Value="Visible" />
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -448,8 +471,36 @@
             </Border>
         </UniformGrid>
 
-        <!-- ================= Reboot banner ================= -->
+        <!-- ================= BIOS/Hardware advisories & Reboot banners ================= -->
         <StackPanel Grid.Row="3">
+            <!-- Collapsible BIOS / Hardware Bottleneck Advisory Strip -->
+            <Border Background="{StaticResource Brush.WarnSoft}" BorderBrush="#66F5B547" BorderThickness="1"
+                    CornerRadius="10" Padding="14,8" Margin="0,0,0,10"
+                    Visibility="{Binding HasHardwareAdvisories, Converter={StaticResource BoolToVis}}">
+                <StackPanel>
+                    <Grid>
+                        <TextBlock Text="{Binding HardwareAdvisoriesHeader}" Foreground="{StaticResource Brush.Warn}"
+                                   FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <Button Style="{StaticResource LinkButton}" Command="{Binding ToggleHardwareAdvisoriesCommand}"
+                                Content="{StaticResource Str.Health.HwAdvisoriesToggle}" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                    </Grid>
+                    <ItemsControl ItemsSource="{Binding HardwareAdvisories}" Margin="0,6,0,0"
+                                  Visibility="{Binding IsHardwareAdvisoriesExpanded, Converter={StaticResource BoolToVis}}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Grid Margin="0,2,0,2">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="14" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="•" Foreground="{StaticResource Brush.Warn}" FontWeight="Bold" />
+                                    <TextBlock Grid.Column="1" Text="{Binding}" Foreground="{StaticResource Brush.Text}" FontSize="12" TextWrapping="Wrap" />
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </StackPanel>
+            </Border>
             <Border Background="{StaticResource Brush.WarnSoft}" BorderBrush="#55F5B547" BorderThickness="1"
                     CornerRadius="10" Padding="14,7" Margin="0,0,0,10"
                     Visibility="{Binding RebootRequired, Converter={StaticResource BoolToVis}}">
@@ -631,17 +682,38 @@
                             <!-- Live Runtime Boost Status Box -->
                             <Border Background="{StaticResource Brush.Surface2}" BorderBrush="{StaticResource Brush.Border}" BorderThickness="1"
                                     CornerRadius="9" Padding="10,8" Margin="0,0,0,10">
-                                <TextBlock Text="{Binding BoostProcessStatusText}" Style="{StaticResource BoostProcessText}" />
+                                <StackPanel>
+                                    <TextBlock Text="{Binding BoostProcessStatusText}" Style="{StaticResource BoostProcessText}" />
+                                    <TextBlock Text="{Binding BoostRuntimeDetailsText}" Foreground="{StaticResource Brush.Muted}" FontSize="11"
+                                               TextWrapping="Wrap" Margin="0,4,0,0"
+                                               Visibility="{Binding HasBoostRuntimeDetails, Converter={StaticResource BoolToVis}}" />
+                                </StackPanel>
                             </Border>
 
-                            <!-- Runtime Boost Sub-Toggles (Process Boost & Background Hog Throttle) -->
+                            <!-- Runtime Boost Sub-Toggles -->
                             <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableProcessBoost, Mode=TwoWay}"
                                       ToolTip="{StaticResource Str.Tools.ProcessBoostTip}" Margin="0,0,0,7">
                                 <TextBlock Text="{StaticResource Str.Tools.ProcessBoost}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
                             <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableBackgroundThrottle, Mode=TwoWay}"
-                                      ToolTip="{StaticResource Str.Tools.BgThrottleTip}" Margin="0,0,0,12">
+                                      ToolTip="{StaticResource Str.Tools.BgThrottleTip}" Margin="0,0,0,7">
                                 <TextBlock Text="{StaticResource Str.Tools.BgThrottle}" FontSize="11.5" TextWrapping="Wrap" />
+                            </CheckBox>
+                            <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableCpuSetPinning, Mode=TwoWay}"
+                                      ToolTip="{StaticResource Str.Tools.CpuSetPinningTip}" Margin="0,0,0,7">
+                                <TextBlock Text="{StaticResource Str.Tools.CpuSetPinning}" FontSize="11.5" TextWrapping="Wrap" />
+                            </CheckBox>
+                            <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableTimerResolution, Mode=TwoWay}"
+                                      ToolTip="{StaticResource Str.Tools.TimerResTip}" Margin="0,0,0,7">
+                                <TextBlock Text="{StaticResource Str.Tools.TimerRes}" FontSize="11.5" TextWrapping="Wrap" />
+                            </CheckBox>
+                            <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableAutoStandbyPurge, Mode=TwoWay}"
+                                      ToolTip="{StaticResource Str.Tools.AutoStandbyTip}" Margin="0,0,0,7">
+                                <TextBlock Text="{StaticResource Str.Tools.AutoStandby}" FontSize="11.5" TextWrapping="Wrap" />
+                            </CheckBox>
+                            <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableServicePause, Mode=TwoWay}"
+                                      ToolTip="{StaticResource Str.Tools.ServicePauseTip}" Margin="0,0,0,12">
+                                <TextBlock Text="{StaticResource Str.Tools.ServicePause}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
 
                             <Button Style="{StaticResource SecondaryButton}" Content="{StaticResource Str.Tools.Purge}"
@@ -793,6 +865,7 @@
                                                 <TextBlock Text="{Binding CurrentValueText}" Style="{StaticResource TweakValue}" />
                                                 <TextBlock Text="{Binding ActionText}" Style="{StaticResource TweakValue}"
                                                            Foreground="{StaticResource Brush.Warn}" FontSize="11.5" />
+                                                <TextBlock Text="{Binding AdvancedWarningText}" Style="{StaticResource AdvancedWarning}" />
                                                 <TextBlock Text="{Binding Reason}" Style="{StaticResource UnsupportedReason}" />
                                                 <TextBlock Text="{Binding Description}" Style="{StaticResource MutedText}" Margin="0,5,0,0" />
                                             </StackPanel>

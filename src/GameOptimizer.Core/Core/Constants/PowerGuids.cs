@@ -40,6 +40,21 @@ public static class PowerGuids
     /// <summary>"Maximum processor state" (PROCTHROTTLEMAX): 0–100 (%).</summary>
     public static readonly Guid ProcessorMaxState = new("bc5038f7-23e0-4960-96da-33abaf5935ec");
 
+    /// <summary>"Processor energy performance preference policy" (PERFEPP): 0 = Max Performance .. 100 = Max Efficiency.</summary>
+    public static readonly Guid ProcessorPerfEpp = new("36687f9e-e3a5-4dbf-b1dc-15eb381c6863");
+
+    /// <summary>"Heterogeneous policy in effect" (HETEROPOLICY): scheduler policy for hybrid P/E-core CPUs.</summary>
+    public static readonly Guid ProcessorHeteroPolicy = new("7f2f5cfa-f10c-4823-b5e1-e93ae85f46b5");
+
+    /// <summary>Sub-group "Hard disk" (SUB_DISK).</summary>
+    public static readonly Guid SubDisk = new("0012ee47-9041-4b5d-9b77-535fba8b1442");
+
+    /// <summary>"NVMe NOPPME" (Non-Operational Power State Permissive Mode Enable): 0 = Off, 1 = On.</summary>
+    public static readonly Guid NvmeNoppme = new("fc7372b6-ab2d-43ee-8797-15e9841f2cca");
+
+    /// <summary>"Primary NVMe Idle Timeout" (ms; 0 disables APST idle transition on AC).</summary>
+    public static readonly Guid NvmeIdleTimeout = new("d639518a-e56d-4345-8af2-b9f32fb26109");
+
     /// <summary>Sub-group "PCI Express".</summary>
     public static readonly Guid SubPciExpress = new("501a4d13-42af-4429-9fd1-a8218c268e20");
 
@@ -100,4 +115,38 @@ public static class NvApiConstants
     public const uint ShaderCacheDriverDefault = 0x00000000;
     public const uint ShaderCache10Gb = 10240;
     public const uint ShaderCacheUnlimited = 0xFFFFFFFF;
+
+    /// <summary>Texture Filtering - Quality (QUALITY_ENHANCEMENTS_ID): HighQuality=-10, Quality=0, Performance=10, HighPerformance=20.</summary>
+    public const uint QualityEnhancementsId = 0x00CE2691;
+    public const uint QualityEnhancementsQuality = 0x00000000;
+    public const uint QualityEnhancementsPerformance = 0x0000000A;
+    public const uint QualityEnhancementsHighPerformance = 0x00000014;
+
+    /// <summary>Texture Filtering - Anisotropic sample optimization (PS_TEXFILTER_ANISO_OPTS2_ID): 0 = Off, 1 = On.</summary>
+    public const uint TexFilterAnisoOpts2Id = 0x00E73211;
+
+    /// <summary>Texture Filtering - Trilinear optimization (PS_TEXFILTER_BILINEAR_IN_ANISO_ID): 0 = Off, 1 = On.</summary>
+    public const uint TexFilterTrilinearOptId = 0x0084CD70;
+
+    /// <summary>Texture Filtering - Negative LOD bias (PS_TEXFILTER_NO_NEG_LODBIAS_ID): 0 = Allow, 1 = Clamp.</summary>
+    public const uint TexFilterNoNegLodBiasId = 0x0019BB68;
+
+    /// <summary>Threaded Optimization (OGL_THREAD_CONTROL_ID): 0 = Auto, 1 = Enable, 2 = Disable.</summary>
+    public const uint OglThreadControlId = 0x20C1221E;
+
+    /// <summary>Low Latency Mode / Maximum pre-rendered frames (PRERENDERLIMIT_ID): 0 = App, 1 = On (1 frame).</summary>
+    public const uint PreRenderLimitId = 0x007BA09E;
+
+    /// <summary>CUDA - Force P2 State (0x50166C5E): 0 = Off (keep P0 clocks), 1 = On (default).</summary>
+    public const uint CudaForceP2StateId = 0x50166C5E;
+
+    /// <summary>Resizable BAR per-game enable (0x000F00BA): 0 = Disabled, 1 = Enabled.</summary>
+    public const uint ReBarEnableId = 0x000F00BA;
+
+    /// <summary>Resizable BAR per-game options (0x000F00BB): 0 = Default, 1 = Enabled.</summary>
+    public const uint ReBarOptionsId = 0x000F00BB;
+
+    /// <summary>Resizable BAR per-game size limit (0x000F00FF): 0x40000000 = 1 GB.</summary>
+    public const uint ReBarSizeLimitId = 0x000F00FF;
+    public const uint ReBarSizeLimit1Gb = 0x40000000;
 }

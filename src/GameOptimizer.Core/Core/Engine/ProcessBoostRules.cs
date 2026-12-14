@@ -14,6 +14,11 @@ public static class ProcessBoostRules
     public const uint HighPriorityClass = 0x00000080;
     public const uint RealtimePriorityClass = 0x00000100;
 
+    public const int IoPriorityVeryLow = 0;
+    public const int IoPriorityNormal = 2;
+    public const int PagePriorityVeryLow = 1;
+    public const int PagePriorityNormal = 5;
+
     /// <summary>Core Windows processes that must NEVER have their priority or EcoQoS touched.</summary>
     public static readonly IReadOnlySet<string> ProtectedSystemProcesses = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -40,7 +45,7 @@ public static class ProcessBoostRules
         "mhyprot", "mhyprot2", "hoyokprotect", "ricochet", "equ8", "wellbia", "xigncode",
     };
 
-    /// <summary>Known non-game background resource hogs safe to throttle (BELOW_NORMAL + EcoQoS) while gaming.</summary>
+    /// <summary>Known non-game background resource hogs safe to throttle (BELOW_NORMAL + EcoQoS + Low I/O) while gaming.</summary>
     public static readonly IReadOnlySet<string> BackgroundResourceHogs = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "chrome", "msedge", "firefox", "opera", "opera_gx", "brave", "vivaldi",
@@ -48,6 +53,11 @@ public static class ProcessBoostRules
         "onedrive", "teams", "ms-teams", "spotify",
         "epicwebhelper", "steamwebhelper",
         "searchhost", "widgets", "widgetservice",
+        "discord", "shapr3d",
+        "icue", "armourycrate", "armourycrate.usersessionhelper",
+        "lghub", "lghub_agent", "razersynapse", "razercentral",
+        "creative cloud", "adobeipcbroker", "ccxprocess",
+        "slack", "telegram", "phoneexperiencehost", "nvbroadcast",
     };
 
     /// <summary>Non-game fullscreen apps (media players, browsers, IDEs, capture tools) excluded from game boosting.</summary>

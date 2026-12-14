@@ -1,31 +1,29 @@
+using GameOptimizer.Core.Engine;
+using GameOptimizer.Core.Models;
+
 namespace GameOptimizer.Tests;
 
 /// <summary>
-/// Static audit of the shipped source against the AI.md §2.4 hard blacklist: no security / anti-cheat
-/// tampering, no dangerous bcdedit, no pagefile changes, no placebo keys, no process injection.
+/// Static audit of the shipped source against the AI.md §2.4 permanent hard blacklist: no disabled Defender,
+/// no firewall tampering, no dangerous bcdedit clock hacks, no pagefile changes, no placebo keys, no process
+/// injection, no WinRing0 driver. Opt-in sensitive tweaks are structurally enforced to PresetLevel.CustomOnly.
 /// </summary>
 public sealed class BlacklistAuditTests
 {
     private static readonly string[] Forbidden =
     {
-        "bcdedit",
         "useplatformclock",
-        "disabledynamictick",
         "tscsyncpolicy",
         "DisableAntiSpyware",
         "DisableRealtimeMonitoring",
         "Set-MpPreference",
-        "Add-MpPreference",
         "advfirewall",
         "Set-NetFirewallProfile",
-        "EnableVirtualizationBasedSecurity",
-        "HypervisorEnforcedCodeIntegrity",
         "PagingFiles",
         "ClearPageFileAtShutdown",
         "SecondLevelDataCache",
         "IOPageLockLimit",
         "AlwaysUnloadDLL",
-        "ServiceController",
         "sc.exe",
         "\"sc\"",
         "CreateRemoteThread",
@@ -35,6 +33,20 @@ public sealed class BlacklistAuditTests
         "Remove-AppxPackage",
         "wuauserv",
         "XblAuthManager",
+        "WinRing0",
+    };
+
+    private static readonly string[] OptInSensitiveIds =
+    {
+        "sys.vbs.off",
+        "cpu.mitigations",
+        "cpu.dynamictick",
+        "gpu.irqaffinity",
+        "sys.defender.exclusions",
+        "sys.services",
+        "sys.cfg.game",
+        "mem.compression",
+        "mem.largepages",
     };
 
     private static string RepoRoot()
@@ -72,5 +84,42 @@ public sealed class BlacklistAuditTests
         }
 
         Assert.True(hits.Count == 0, "Blacklisted tokens found:\n    " + string.Join("\n    ", hits));
+    }
+
+    [Test]
+    public void OptInSensitiveTweaks_AreStrictlyCustomOnly()
+    {
+        var catalog = TweakCatalog.CreateDefault();
+        var byId = catalog.ToDictionary(t => t.Id, StringComparer.Ordinal);
+
+        foreach (var id in OptInSensitiveIds)
+        {
+            Assert.True(byId.TryGetValue(id, out var tweak), $"Missing opt-in sensitive tweak: {id}");
+            Assert.Equal(PresetLevel.CustomOnly, tweak!.MinPreset, $"{id} must be PresetLevel.CustomOnly");
+        }
+
+        var profiles = new[]
+        {
+            Profiles.Desktop(),
+            Profiles.Desktop(gpu: Profiles.Rx7800Xt),
+            Profiles.Laptop(onBattery: false),
+            Profiles.Laptop(onBattery: true),
+            Profiles.RyzenLaptop(onBattery: false),
+        };
+        var presets = new[] { UserPreset.Cool, UserPreset.Balanced, UserPreset.Competitive };
+
+        foreach (var profile in profiles)
+        {
+            using var env = new TestEnvironment(profile);
+            foreach (var preset in presets)
+            {
+                var plan = env.Orchestrator.BuildPlan(profile, preset);
+                foreach (var id in OptInSensitiveIds)
+                {
+                    var item = plan.Single(p => p.Tweak.Id == id);
+                    Assert.False(item.Selected, $"{id} must never be auto-selected in {preset} on {profile.FormFactor}");
+                }
+            }
+        }
     }
 }

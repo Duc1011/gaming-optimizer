@@ -1,3 +1,4 @@
+using System.Globalization;
 using GameOptimizer.Core.Constants;
 using GameOptimizer.Core.Contracts;
 using GameOptimizer.Core.Engine;
@@ -686,4 +687,941 @@ public static class SafeFileCleaner
             }
         }
     }
+}
+
+/// <summary>
+/// Disables NVMe Non-Operational Power State Permissive Mode (NOPPME = 0) and sets Primary NVMe Idle
+/// Timeout = 0 on AC power to eliminate 5–20 ms NVMe APST wake-up hitches during asset streaming.
+/// </summary>
+public sealed class NvmePowerTweak : TweakBase
+{
+    public const string TweakId = "sys.nvme";
+    public const uint DesiredNoppme = 0;
+    public const uint DesiredIdleTimeout = 0;
+
+    public NvmePowerTweak()
+        : base(TweakId, TweakCategory.System, RiskLevel.Safe, PresetLevel.Competitive, requiresReboot: false)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile)
+    {
+        if (!profile.Disks.Any(d => d.MediaType == DiskMediaType.Nvme))
+        {
+            return No("Không phát hiện ổ đĩa NVMe — giữ nguyên thiết lập nguồn ổ cứng.");
+        }
+
+        if (profile.OnBattery)
+        {
+            return No("Đang chạy pin — giữ nguyên chế độ tiết kiệm điện NVMe.");
+        }
+
+        return Ok();
+    }
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var power = context.Services.Power;
+        var active = power.GetActiveScheme();
+        if (active is null)
+        {
+            return new TweakState(false, "Không đọc được Power Plan");
+        }
+
+        var noppme = power.ReadAcValueIndex(active.Value, PowerGuids.SubDisk, PowerGuids.NvmeNoppme);
+        var idle = power.ReadAcValueIndex(active.Value, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout);
+        if (noppme is null && idle is null)
+        {
+            return new TweakState(true, "Plan hiện tại không khai báo tham số nguồn NVMe");
+        }
+
+        var ok = (noppme is null || noppme == DesiredNoppme) && (idle is null || idle == DesiredIdleTimeout);
+        return new TweakState(ok, $"NVMe NOPPME: {(noppme?.ToString(CultureInfo.InvariantCulture) ?? "—")} · Idle Timeout: {(idle is null ? "—" : $"{idle.Value} ms")}");
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        var power = context.Services.Power;
+        var active = power.GetActiveScheme();
+        if (active is not null)
+        {
+            snapshot.Data["Scheme"] = active.Value.ToString();
+            var noppme = power.ReadAcValueIndex(active.Value, PowerGuids.SubDisk, PowerGuids.NvmeNoppme);
+            if (noppme is not null)
+            {
+                snapshot.Data["Noppme"] = noppme.Value.ToString(CultureInfo.InvariantCulture);
+            }
+
+            var idle = power.ReadAcValueIndex(active.Value, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout);
+            if (idle is not null)
+            {
+                snapshot.Data["IdleTimeout"] = idle.Value.ToString(CultureInfo.InvariantCulture);
+            }
+        }
+
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var power = context.Services.Power;
+        var active = power.GetActiveScheme();
+        if (active is null)
+        {
+            return Result(TweakOutcome.Failed, "Không đọc được Power Plan đang dùng.");
+        }
+
+        var noppme = power.ReadAcValueIndex(active.Value, PowerGuids.SubDisk, PowerGuids.NvmeNoppme);
+        var idle = power.ReadAcValueIndex(active.Value, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout);
+        if (noppme is null && idle is null)
+        {
+            return Result(TweakOutcome.Skipped, "Plan hiện tại không hỗ trợ tham số NVMe NOPPME / Idle Timeout.");
+        }
+
+        var changes = new List<PlannedChange>();
+        var needNoppme = noppme is not null && noppme != DesiredNoppme;
+        var needIdle = idle is not null && idle != DesiredIdleTimeout;
+
+        if (needNoppme)
+        {
+            changes.Add(new PlannedChange("Power Plan › NVMe NOPPME (AC)", noppme!.Value.ToString(CultureInfo.InvariantCulture), "0 (Tắt)"));
+        }
+
+        if (needIdle)
+        {
+            changes.Add(new PlannedChange("Power Plan › Primary NVMe Idle Timeout (AC)", $"{idle!.Value} ms", "0 ms"));
+        }
+
+        if (changes.Count == 0)
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "Thiết lập nguồn NVMe (AC) đã tối ưu.");
+        }
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, "Sẽ tắt tiết kiệm điện NVMe trên chế độ AC.", changes);
+        }
+
+        var ok = true;
+        if (needNoppme)
+        {
+            ok &= power.WriteAcValueIndex(active.Value, PowerGuids.SubDisk, PowerGuids.NvmeNoppme, DesiredNoppme);
+        }
+
+        if (needIdle)
+        {
+            ok &= power.WriteAcValueIndex(active.Value, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout, DesiredIdleTimeout);
+        }
+
+        return ok
+            ? Result(TweakOutcome.Applied, "Đã tối ưu độ trễ nguồn NVMe (AC).", changes)
+            : Result(TweakOutcome.Failed, "powrprof không ghi được một phần thiết lập NVMe.", changes);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        if (!snapshot.Data.TryGetValue("Scheme", out var schemeText) || !Guid.TryParse(schemeText, out var scheme))
+        {
+            return Reverted("Không có giá trị nguồn NVMe gốc để khôi phục.");
+        }
+
+        var power = context.Services.Power;
+        if (power.ListSchemes().All(s => s.Id != scheme))
+        {
+            return Reverted("Power Plan gốc không còn tồn tại — bỏ qua.");
+        }
+
+        var ok = true;
+        if (snapshot.Data.TryGetValue("Noppme", out var noppmeText)
+            && uint.TryParse(noppmeText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var origNoppme))
+        {
+            ok &= power.WriteAcValueIndex(scheme, PowerGuids.SubDisk, PowerGuids.NvmeNoppme, origNoppme);
+        }
+
+        if (snapshot.Data.TryGetValue("IdleTimeout", out var idleText)
+            && uint.TryParse(idleText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var origIdle))
+        {
+            ok &= power.WriteAcValueIndex(scheme, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout, origIdle);
+        }
+
+        return ok ? Reverted() : Result(TweakOutcome.Failed, "Không khôi phục được thiết lập nguồn NVMe gốc.");
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+}
+
+/// <summary>
+/// Disables Windows telemetry/diagnostic Scheduled Tasks that randomly spike CPU and disk I/O mid-game
+/// (Compatibility Appraiser, CEIP Consolidator, UsbCeip, DiskDiagnostic). Snapshots prior state per task.
+/// </summary>
+public sealed class ScheduledTasksTweak : TweakBase
+{
+    public const string TweakId = "sys.tasks";
+
+    public static readonly IReadOnlyList<string> TargetTasks = new[]
+    {
+        @"\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser",
+        @"\Microsoft\Windows\Customer Experience Improvement Program\Consolidator",
+        @"\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip",
+        @"\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector",
+    };
+
+    public ScheduledTasksTweak()
+        : base(TweakId, TweakCategory.System, RiskLevel.Safe, PresetLevel.Balanced, requiresReboot: false)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var scheduler = context.Services.ScheduledTasks;
+        var existing = 0;
+        var enabled = 0;
+        foreach (var task in TargetTasks)
+        {
+            var state = scheduler.IsEnabled(task);
+            if (state is null)
+            {
+                continue;
+            }
+
+            existing++;
+            if (state.Value)
+            {
+                enabled++;
+            }
+        }
+
+        if (existing == 0)
+        {
+            return new TweakState(true, "Không có tác vụ telemetry nền nào cần tắt");
+        }
+
+        return enabled == 0
+            ? new TweakState(true, $"Đã tắt {existing}/{existing} tác vụ nền telemetry")
+            : new TweakState(false, $"{enabled}/{existing} tác vụ nền telemetry đang bật");
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        var scheduler = context.Services.ScheduledTasks;
+        foreach (var task in TargetTasks)
+        {
+            var state = scheduler.IsEnabled(task);
+            if (state is not null)
+            {
+                snapshot.Data[task] = state.Value ? "true" : "false";
+            }
+        }
+
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var scheduler = context.Services.ScheduledTasks;
+        var existing = 0;
+        var pending = new List<string>();
+        var changes = new List<PlannedChange>();
+
+        foreach (var task in TargetTasks)
+        {
+            var state = scheduler.IsEnabled(task);
+            if (state is null)
+            {
+                continue;
+            }
+
+            existing++;
+            if (!state.Value)
+            {
+                continue;
+            }
+
+            pending.Add(task);
+            changes.Add(new PlannedChange($"Scheduled Task › {Path.GetFileName(task)}", "Bật", "Tắt"));
+        }
+
+        if (existing == 0)
+        {
+            return Result(TweakOutcome.Skipped, "Không tìm thấy các tác vụ telemetry nền trên máy này.");
+        }
+
+        if (pending.Count == 0)
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "Tất cả tác vụ telemetry nền đã tắt sẵn.");
+        }
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, $"Sẽ tắt {pending.Count} tác vụ nền telemetry.", changes);
+        }
+
+        var ok = true;
+        foreach (var task in pending)
+        {
+            ok &= scheduler.SetEnabled(task, false);
+        }
+
+        return ok
+            ? Result(TweakOutcome.Applied, $"Đã tắt {pending.Count} tác vụ nền telemetry.", changes)
+            : Result(TweakOutcome.Failed, "Không tắt được một phần Scheduled Tasks.", changes);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        var scheduler = context.Services.ScheduledTasks;
+        var ok = true;
+        foreach (var (task, value) in snapshot.Data)
+        {
+            if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase))
+            {
+                ok &= scheduler.SetEnabled(task, true);
+            }
+        }
+
+        return ok
+            ? Reverted("Đã bật lại các tác vụ nền gốc.")
+            : Result(TweakOutcome.Failed, "Không bật lại được toàn bộ Scheduled Tasks gốc.");
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+}
+
+/// <summary>
+/// Adds Windows Defender real-time scan folder exclusions for user-configured game directories and
+/// existing GPU shader cache folders (keeping Defender active globally). Revert removes only paths
+/// newly added by this tweak.
+/// </summary>
+public sealed class DefenderGameExclusionTweak : TweakBase
+{
+    public const string TweakId = "sys.defender.exclusions";
+
+    public DefenderGameExclusionTweak()
+        : base(TweakId, TweakCategory.System, RiskLevel.Moderate, PresetLevel.CustomOnly, requiresReboot: false)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
+
+    public static bool IsSafeExclusionFolder(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            return false;
+        }
+
+        try
+        {
+            var full = Path.GetFullPath(folder.Trim().Trim('"')).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (full.Length < 6)
+            {
+                return false;
+            }
+
+            var root = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var winDir = Environment.GetEnvironmentVariable("SystemRoot")?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (!string.IsNullOrEmpty(winDir) && string.Equals(full, winDir, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static IReadOnlyList<string> ResolveTargetFolders(TweakContext context)
+    {
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var exe in context.Options.GameExecutablePaths)
+        {
+            if (string.IsNullOrWhiteSpace(exe))
+            {
+                continue;
+            }
+
+            var dir = Path.GetDirectoryName(exe.Trim().Trim('"'));
+            if (IsSafeExclusionFolder(dir) && seen.Add(dir!))
+            {
+                list.Add(dir!);
+            }
+        }
+
+        var shaderRoots = context.Options.ShaderRootsOverride ?? ShaderCacheTweak.DefaultRoots();
+        foreach (var root in shaderRoots)
+        {
+            if (IsSafeExclusionFolder(root) && Directory.Exists(root) && seen.Add(root))
+            {
+                list.Add(root);
+            }
+        }
+
+        return list;
+    }
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var folders = ResolveTargetFolders(context);
+        if (folders.Count == 0)
+        {
+            return new TweakState(false, "Chưa có thư mục game hoặc shader cache để thêm ngoại lệ Defender");
+        }
+
+        var existing = new HashSet<string>(context.Services.SystemCommands.GetDefenderExclusions(), StringComparer.OrdinalIgnoreCase);
+        var covered = folders.Count(existing.Contains);
+        return covered == folders.Count
+            ? new TweakState(true, $"Đã thêm ngoại lệ Defender cho {covered}/{folders.Count} thư mục")
+            : new TweakState(false, $"{covered}/{folders.Count} thư mục đã có trong ngoại lệ Defender");
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        var folders = ResolveTargetFolders(context);
+        if (folders.Count == 0)
+        {
+            return snapshot;
+        }
+
+        var existing = new HashSet<string>(context.Services.SystemCommands.GetDefenderExclusions(), StringComparer.OrdinalIgnoreCase);
+        var toAdd = folders.Where(f => !existing.Contains(f)).ToList();
+        snapshot.Data["AddedDirs"] = string.Join("\n", toAdd);
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var folders = ResolveTargetFolders(context);
+        if (folders.Count == 0)
+        {
+            return Result(TweakOutcome.Skipped, "Chưa có thư mục game (.exe) hoặc shader cache nào tồn tại để thêm ngoại lệ Defender.");
+        }
+
+        var cmd = context.Services.SystemCommands;
+        var existing = new HashSet<string>(cmd.GetDefenderExclusions(), StringComparer.OrdinalIgnoreCase);
+        var pending = folders.Where(f => !existing.Contains(f)).ToList();
+        if (pending.Count == 0)
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "Tất cả thư mục game và shader cache đã nằm trong ngoại lệ Defender.");
+        }
+
+        var changes = pending
+            .Select(f => new PlannedChange($"Defender Exclusion › {f}", "(chưa loại trừ)", "Ngoại lệ quét"))
+            .ToList();
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, $"Sẽ thêm {pending.Count} thư mục vào ngoại lệ Windows Defender.", changes);
+        }
+
+        var ok = true;
+        foreach (var dir in pending)
+        {
+            ok &= cmd.AddDefenderExclusion(dir);
+        }
+
+        return ok
+            ? Result(TweakOutcome.Applied, $"Đã thêm {pending.Count} thư mục vào ngoại lệ Windows Defender.", changes)
+            : Result(TweakOutcome.Failed, "Không thêm được một phần ngoại lệ Windows Defender.", changes);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        if (!snapshot.Data.TryGetValue("AddedDirs", out var raw) || string.IsNullOrWhiteSpace(raw))
+        {
+            return Reverted("Không có ngoại lệ Defender do app thêm để gỡ bỏ.");
+        }
+
+        var cmd = context.Services.SystemCommands;
+        var dirs = raw.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var ok = true;
+        foreach (var dir in dirs)
+        {
+            ok &= cmd.RemoveDefenderExclusion(dir);
+        }
+
+        return ok
+            ? Reverted($"Đã gỡ {dirs.Length} ngoại lệ Windows Defender do app thêm (giữ nguyên ngoại lệ cũ của bạn).")
+            : Result(TweakOutcome.Failed, "Không gỡ được toàn bộ ngoại lệ Windows Defender.");
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+}
+
+/// <summary>
+/// Disables non-essential telemetry/background services via Win32 SCM (DiagTrack, WerSvc, PcaSvc,
+/// DusmSvc, MapsBroker, NvTelemetryContainer; plus SysMain strictly on SSD + >= 16 GB RAM).
+/// Never touches anti-cheat, Windows Update, or Xbox services. Full StartType + running state revert.
+/// </summary>
+public sealed class BloatServicesTweak : TweakBase
+{
+    public const string TweakId = "sys.services";
+
+    public static readonly IReadOnlyList<string> BaseTargetServices = new[]
+    {
+        "DiagTrack",
+        "WerSvc",
+        "PcaSvc",
+        "DusmSvc",
+        "MapsBroker",
+        "NvTelemetryContainer",
+    };
+
+    public const string SysMainService = "SysMain";
+
+    public BloatServicesTweak()
+        : base(TweakId, TweakCategory.System, RiskLevel.Moderate, PresetLevel.CustomOnly, requiresReboot: true)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
+
+    public static IReadOnlyList<string> GetTargetServices(HardwareProfile profile)
+    {
+        var list = new List<string>(BaseTargetServices);
+        if (profile.HasSsd && profile.RamTotalMb >= 16384)
+        {
+            list.Add(SysMainService);
+        }
+
+        return list;
+    }
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var scm = context.Services.ServiceController;
+        var existing = 0;
+        var disabled = 0;
+        foreach (var name in GetTargetServices(context.Profile))
+        {
+            var startType = scm.GetStartType(name);
+            if (startType is null)
+            {
+                continue;
+            }
+
+            existing++;
+            if (startType == WindowsServiceStartType.Disabled)
+            {
+                disabled++;
+            }
+        }
+
+        if (existing == 0)
+        {
+            return new TweakState(false, "Không phát hiện dịch vụ nền mục tiêu nào trên máy");
+        }
+
+        return disabled == existing
+            ? new TweakState(true, $"Đã tắt {disabled}/{existing} dịch vụ nền không cần thiết")
+            : new TweakState(false, $"{disabled}/{existing} dịch vụ nền đã ở trạng thái Disabled");
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        var scm = context.Services.ServiceController;
+        foreach (var name in GetTargetServices(context.Profile))
+        {
+            var startType = scm.GetStartType(name);
+            if (startType is null)
+            {
+                continue;
+            }
+
+            var running = scm.IsRunning(name);
+            snapshot.Data[$"S:{name}"] = $"{(uint)startType.Value}|{(running ? "1" : "0")}";
+        }
+
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var scm = context.Services.ServiceController;
+        var existing = 0;
+        var pending = new List<(string Name, WindowsServiceStartType StartType, bool Running)>();
+        var changes = new List<PlannedChange>();
+
+        foreach (var name in GetTargetServices(context.Profile))
+        {
+            var startType = scm.GetStartType(name);
+            if (startType is null)
+            {
+                continue;
+            }
+
+            existing++;
+            var running = scm.IsRunning(name);
+            if (startType == WindowsServiceStartType.Disabled && !running)
+            {
+                continue;
+            }
+
+            pending.Add((name, startType.Value, running));
+            changes.Add(new PlannedChange(
+                $"Service › {name}",
+                $"{startType.Value}{(running ? " (Đang chạy)" : string.Empty)}",
+                "Disabled (Dừng)"));
+        }
+
+        if (existing == 0)
+        {
+            return Result(TweakOutcome.Skipped, "Không tìm thấy dịch vụ nền mục tiêu nào trên máy này.");
+        }
+
+        if (pending.Count == 0)
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "Tất cả dịch vụ nền mục tiêu đã tắt sẵn.");
+        }
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, $"Sẽ tắt {pending.Count} dịch vụ nền không cần thiết.", changes);
+        }
+
+        var ok = true;
+        foreach (var (name, startType, running) in pending)
+        {
+            if (startType != WindowsServiceStartType.Disabled)
+            {
+                ok &= scm.SetStartType(name, WindowsServiceStartType.Disabled);
+            }
+
+            if (running)
+            {
+                scm.Stop(name);
+            }
+        }
+
+        return ok
+            ? Result(TweakOutcome.Applied, $"Đã chuyển {pending.Count} dịch vụ nền sang Disabled.", changes)
+            : Result(TweakOutcome.Failed, "Không đổi được cấu hình một phần dịch vụ nền.", changes);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        var scm = context.Services.ServiceController;
+        var ok = true;
+        foreach (var (key, raw) in snapshot.Data)
+        {
+            if (!key.StartsWith("S:", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var name = key[2..];
+            var parts = raw.Split('|');
+            if (parts.Length < 2
+                || !uint.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var stValue)
+                || !Enum.IsDefined(typeof(WindowsServiceStartType), stValue))
+            {
+                continue;
+            }
+
+            var origStart = (WindowsServiceStartType)stValue;
+            var wasRunning = parts[1] == "1";
+
+            ok &= scm.SetStartType(name, origStart);
+            if (wasRunning && !scm.IsRunning(name))
+            {
+                scm.Start(name);
+            }
+        }
+
+        return ok
+            ? Reverted("Đã khôi phục cấu hình và trạng thái chạy gốc cho các dịch vụ nền.")
+            : Result(TweakOutcome.Failed, "Không khôi phục được toàn bộ dịch vụ nền gốc.");
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+}
+
+/// <summary>
+/// Disables Control Flow Guard (CFG) per game executable via Windows Exploit Protection
+/// (Set-ProcessMitigation -Disable CFG) to fix DX12/UE4/UE5 pipeline compilation stutters without
+/// weakening system-wide CFG.
+/// </summary>
+public sealed class PerGameCfgTweak : TweakBase
+{
+    public const string TweakId = "sys.cfg.game";
+
+    public PerGameCfgTweak()
+        : base(TweakId, TweakCategory.System, RiskLevel.Moderate, PresetLevel.CustomOnly, requiresReboot: false)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
+
+    private static IReadOnlyList<string> ResolveExeNames(TweakContext context) =>
+        context.Options.GameExecutablePaths
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Select(p => Path.GetFileName(p.Trim().Trim('"')))
+            .Where(name => !string.IsNullOrWhiteSpace(name) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var exes = ResolveExeNames(context);
+        if (exes.Count == 0)
+        {
+            return new TweakState(false, "Chưa chọn file game (.exe) nào trong danh sách Game");
+        }
+
+        var cmd = context.Services.SystemCommands;
+        var disabled = exes.Count(exe => cmd.GetProcessCfgDisabled(exe) == true);
+        return disabled == exes.Count
+            ? new TweakState(true, $"Đã tắt CFG cho {disabled}/{exes.Count} game")
+            : new TweakState(false, $"{disabled}/{exes.Count} game đã tắt CFG");
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        var cmd = context.Services.SystemCommands;
+        foreach (var exe in ResolveExeNames(context))
+        {
+            var wasDisabled = cmd.GetProcessCfgDisabled(exe) == true;
+            snapshot.Data[$"G:{exe}"] = wasDisabled ? "1" : "0";
+        }
+
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var exes = ResolveExeNames(context);
+        if (exes.Count == 0)
+        {
+            return Result(TweakOutcome.Skipped, "Chưa chọn file game (.exe) nào trong danh sách Game — bỏ qua tắt CFG.");
+        }
+
+        var cmd = context.Services.SystemCommands;
+        var pending = new List<string>();
+        var changes = new List<PlannedChange>();
+
+        foreach (var exe in exes)
+        {
+            if (cmd.GetProcessCfgDisabled(exe) == true)
+            {
+                continue;
+            }
+
+            pending.Add(exe);
+            changes.Add(new PlannedChange($"Exploit Protection CFG › {exe}", "Mặc định (Bật)", "Tắt (Disable CFG)"));
+        }
+
+        if (pending.Count == 0)
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "Tất cả game đã chọn đã tắt CFG.");
+        }
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, $"Sẽ tắt CFG riêng cho {pending.Count} file .exe game.", changes);
+        }
+
+        var ok = true;
+        foreach (var exe in pending)
+        {
+            ok &= cmd.SetProcessCfgDisabled(exe, true);
+        }
+
+        return ok
+            ? Result(TweakOutcome.Applied, $"Đã tắt CFG riêng cho {pending.Count} file .exe game.", changes)
+            : Result(TweakOutcome.Failed, "Không đặt được ProcessMitigation CFG cho một phần game.", changes);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        var cmd = context.Services.SystemCommands;
+        var ok = true;
+        foreach (var (key, val) in snapshot.Data)
+        {
+            if (!key.StartsWith("G:", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (val == "0")
+            {
+                ok &= cmd.SetProcessCfgDisabled(key[2..], false);
+            }
+        }
+
+        return ok
+            ? Reverted("Đã khôi phục thiết lập Exploit Protection CFG gốc cho các game.")
+            : Result(TweakOutcome.Failed, "Không khôi phục được toàn bộ cấu hình CFG theo game.");
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+}
+
+/// <summary>
+/// Opt-in Advanced toggle disabling VBS / Core Isolation (Memory Integrity / HVCI) via BCDEdit
+/// vsmlaunchtype = off + DeviceGuard / HVCI registry DWORDs = 0. Carries explicit Anti-Cheat
+/// (FACEIT AC / Riot Vanguard) and kernel security warnings; CustomOnly + Advanced.
+/// </summary>
+public sealed class VbsToggleTweak : TweakBase
+{
+    public const string TweakId = "sys.vbs.off";
+    public const string BcdKey = "vsmlaunchtype";
+
+    public VbsToggleTweak()
+        : base(TweakId, TweakCategory.System, RiskLevel.Advanced, PresetLevel.CustomOnly, requiresReboot: true)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
+
+    private static bool IsBcdOff(string? value) =>
+        string.Equals(value?.Trim(), "off", StringComparison.OrdinalIgnoreCase);
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var bcd = context.Services.SystemCommands.ReadBcdValue(BcdKey);
+        var reg = context.Services.Registry;
+        var vbs = reg.GetValue(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue)?.AsNumber;
+        var hvci = reg.GetValue(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue)?.AsNumber;
+
+        var ok = IsBcdOff(bcd) && vbs == 0 && hvci == 0;
+        if (ok)
+        {
+            return new TweakState(true, "VBS/HVCI đã cấu hình tắt (cần khởi động lại nếu VBS vẫn đang chạy)");
+        }
+
+        var parts = new List<string>();
+        if (!IsBcdOff(bcd))
+        {
+            parts.Add($"BCD={bcd ?? "auto"}");
+        }
+
+        if (vbs != 0)
+        {
+            parts.Add($"VBS={vbs?.ToString(CultureInfo.InvariantCulture) ?? "mặc định"}");
+        }
+
+        if (hvci != 0)
+        {
+            parts.Add($"HVCI={hvci?.ToString(CultureInfo.InvariantCulture) ?? "mặc định"}");
+        }
+
+        return new TweakState(false, "Chưa tắt hoàn toàn: " + string.Join(", ", parts));
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        var bcd = context.Services.SystemCommands.ReadBcdValue(BcdKey);
+        if (!string.IsNullOrWhiteSpace(bcd))
+        {
+            snapshot.Data["BcdVsmLaunchType"] = bcd;
+        }
+
+        var reg = context.Services.Registry;
+        snapshot.Registry.Add(RegistrySnapshotHelper.Capture(reg, RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue));
+        snapshot.Registry.Add(RegistrySnapshotHelper.Capture(reg, RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue));
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var cmd = context.Services.SystemCommands;
+        var reg = context.Services.Registry;
+
+        var bcd = cmd.ReadBcdValue(BcdKey);
+        var vbs = reg.GetValue(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue);
+        var hvci = reg.GetValue(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue);
+
+        var needBcd = !IsBcdOff(bcd);
+        var needVbs = vbs?.AsNumber != 0;
+        var needHvci = hvci?.AsNumber != 0;
+
+        var changes = new List<PlannedChange>();
+        if (needBcd)
+        {
+            changes.Add(new PlannedChange($"BCDEdit › {BcdKey}", bcd ?? "(mặc định / auto)", "off"));
+        }
+
+        if (needVbs)
+        {
+            changes.Add(new PlannedChange($@"HKLM\{RegistryPaths.DeviceGuard}\{RegistryPaths.DeviceGuardVbsValue}", RegistryValueComparer.Format(vbs), "0"));
+        }
+
+        if (needHvci)
+        {
+            changes.Add(new PlannedChange($@"HKLM\{RegistryPaths.HvciScenario}\{RegistryPaths.HvciEnabledValue}", RegistryValueComparer.Format(hvci), "0"));
+        }
+
+        if (changes.Count == 0)
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "VBS / HVCI đã được cấu hình tắt sẵn.");
+        }
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, $"Sẽ cấu hình tắt VBS / Core Isolation ({changes.Count} mục, cần khởi động lại).", changes);
+        }
+
+        var ok = true;
+        if (needBcd)
+        {
+            ok &= cmd.SetBcdValue(BcdKey, "off");
+        }
+
+        if (needVbs)
+        {
+            reg.SetValue(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue, RegValue.DWord(0));
+        }
+
+        if (needHvci)
+        {
+            reg.SetValue(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue, RegValue.DWord(0));
+        }
+
+        return ok
+            ? Result(TweakOutcome.Applied, "Đã cấu hình tắt VBS / HVCI (cần khởi động lại; nếu máy khóa EFI hãy tắt thêm trong Windows Security).", changes)
+            : Result(TweakOutcome.Failed, "Không đặt được BCDEdit vsmlaunchtype = off.", changes);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        var reg = context.Services.Registry;
+        for (var i = snapshot.Registry.Count - 1; i >= 0; i--)
+        {
+            RegistrySnapshotHelper.Restore(reg, snapshot.Registry[i]);
+        }
+
+        var cmd = context.Services.SystemCommands;
+        bool bcdOk;
+        if (snapshot.Data.TryGetValue("BcdVsmLaunchType", out var prev) && !string.IsNullOrWhiteSpace(prev))
+        {
+            bcdOk = cmd.SetBcdValue(BcdKey, prev);
+        }
+        else
+        {
+            bcdOk = cmd.DeleteBcdValue(BcdKey) || cmd.SetBcdValue(BcdKey, "auto");
+        }
+
+        return bcdOk
+            ? Reverted("Đã khôi phục cấu hình VBS / HVCI gốc (cần khởi động lại).")
+            : Result(TweakOutcome.Failed, "Đã khôi phục Registry nhưng không đặt lại được BCDEdit vsmlaunchtype.");
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
 }

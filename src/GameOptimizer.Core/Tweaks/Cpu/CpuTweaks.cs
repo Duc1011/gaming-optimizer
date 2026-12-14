@@ -702,3 +702,113 @@ public sealed class LaptopCoolTweak : PowerSettingTweakBase
         _ => value.Value.ToString(CultureInfo.InvariantCulture),
     };
 }
+
+/// <summary>
+/// Opt-in Advanced toggle disabling Spectre v2 / Meltdown software CPU mitigations
+/// (FeatureSettingsOverride = 3, FeatureSettingsOverrideMask = 3). Biggest real CPU-bound FPS gain
+/// on Intel 6th–11th Gen and AMD Zen 1–2; 0–2% on modern hardware-mitigated CPUs. Security trade-off.
+/// </summary>
+public sealed class CpuMitigationsTweak : RegistryTweakBase
+{
+    public const string TweakId = "cpu.mitigations";
+
+    public CpuMitigationsTweak()
+        : base(TweakId, TweakCategory.Cpu, RiskLevel.Advanced, PresetLevel.CustomOnly, requiresReboot: true)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
+
+    protected override IReadOnlyList<RegistryTarget> GetTargets(TweakContext context) => new[]
+    {
+        new RegistryTarget(RegHive.LocalMachine, RegistryPaths.MemoryManagement, RegistryPaths.FeatureSettingsOverride, RegValue.DWord(3)),
+        new RegistryTarget(RegHive.LocalMachine, RegistryPaths.MemoryManagement, RegistryPaths.FeatureSettingsOverrideMask, RegValue.DWord(3)),
+    };
+}
+
+/// <summary>
+/// Disables Windows Dynamic Tick (bcdedit disabledynamictick yes) on Desktop AC systems for steadier
+/// kernel timer/DPC pacing. Never allowed on laptops or battery power.
+/// </summary>
+public sealed class DynamicTickTweak : TweakBase
+{
+    public const string TweakId = "cpu.dynamictick";
+    public const string BcdKey = "disabledynamictick";
+
+    public DynamicTickTweak()
+        : base(TweakId, TweakCategory.Cpu, RiskLevel.Advanced, PresetLevel.CustomOnly, requiresReboot: true)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile)
+    {
+        if (profile.IsLaptop)
+        {
+            return No("Chỉ áp dụng trên máy bàn cắm điện (Desktop AC) — tắt Dynamic Tick trên Laptop gây hao pin và tăng nhiệt.");
+        }
+
+        if (profile.OnBattery)
+        {
+            return No("Đang chạy pin — giữ nguyên Dynamic Tick.");
+        }
+
+        return Ok();
+    }
+
+    private static bool IsDisabledValue(string? value) =>
+        string.Equals(value?.Trim(), "yes", StringComparison.OrdinalIgnoreCase);
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var current = context.Services.SystemCommands.ReadBcdValue(BcdKey);
+        return IsDisabledValue(current)
+            ? new TweakState(true, "Dynamic Tick: Tắt (disabledynamictick = yes)")
+            : new TweakState(false, current is null ? "Dynamic Tick: Mặc định Windows" : $"disabledynamictick = {current}");
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        var current = context.Services.SystemCommands.ReadBcdValue(BcdKey);
+        if (!string.IsNullOrWhiteSpace(current))
+        {
+            snapshot.Data["PrevValue"] = current;
+        }
+
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var cmd = context.Services.SystemCommands;
+        var current = cmd.ReadBcdValue(BcdKey);
+        if (IsDisabledValue(current))
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "Dynamic Tick đã được cấu hình tắt.");
+        }
+
+        var change = new PlannedChange($"BCDEdit › {BcdKey}", current ?? "(chưa đặt / mặc định)", "yes");
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, "Sẽ tắt Dynamic Tick trong BCD (cần khởi động lại).", change);
+        }
+
+        return cmd.SetBcdValue(BcdKey, "yes")
+            ? Result(TweakOutcome.Applied, "Đã đặt disabledynamictick = yes (cần khởi động lại).", change)
+            : Result(TweakOutcome.Failed, "Không ghi được BCDEdit disabledynamictick (cần quyền Administrator).", change);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        var cmd = context.Services.SystemCommands;
+        var ok = snapshot.Data.TryGetValue("PrevValue", out var prev) && !string.IsNullOrWhiteSpace(prev)
+            ? cmd.SetBcdValue(BcdKey, prev)
+            : cmd.DeleteBcdValue(BcdKey);
+
+        return ok
+            ? Reverted("Đã khôi phục cấu hình Dynamic Tick gốc (cần khởi động lại).")
+            : Result(TweakOutcome.Failed, "Không khôi phục được BCDEdit disabledynamictick.");
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+}

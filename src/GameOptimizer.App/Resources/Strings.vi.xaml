@@ -19,6 +19,7 @@
     <sys:String x:Key="Str.Health.VbsTitle">VBS / MEMORY INTEGRITY · CHỈ CHẨN ĐOÁN</sys:String>
     <sys:String x:Key="Str.Health.HagsTitle">HAGS &amp; VRAM GPU</sys:String>
     <sys:String x:Key="Str.Health.HogsTitle">BỘ NHỚ ỨNG DỤNG NỀN</sys:String>
+    <sys:String x:Key="Str.Health.HwAdvisoriesToggle">Thu gọn / Mở rộng</sys:String>
 
     <sys:String x:Key="Str.Preset.Title">CHẾ ĐỘ TỐI ƯU</sys:String>
     <sys:String x:Key="Str.Preset.Cool">Siêu mát</sys:String>
@@ -61,6 +62,14 @@
     <sys:String x:Key="Str.Tools.ProcessBoostTip">Khi cắm sạc, nâng tiến trình game từ Normal lên Above Normal. Khôi phục khi rời cửa sổ game hoặc tắt công cụ.</sys:String>
     <sys:String x:Key="Str.Tools.BgThrottle">Hạ ưu tiên ứng dụng nền ngốn tài nguyên khi chơi game</sys:String>
     <sys:String x:Key="Str.Tools.BgThrottleTip">Đo tải CPU của các ứng dụng nền phổ biến khi game ở cửa sổ trước. App chỉ hạ ưu tiên khi tiến trình đó đang dùng CPU đáng kể.</sys:String>
+    <sys:String x:Key="Str.Tools.CpuSetPinning">Ghim CPU Sets (P-Core / V-Cache CCD) &amp; I/O Priority</sys:String>
+    <sys:String x:Key="Str.Tools.CpuSetPinningTip">Trên CPU Intel Hybrid (P/E-core) hoặc AMD X3D 2-CCD: ghim game lên P-Core / CCD 3D V-Cache, đẩy ứng dụng nền sang E-Core / CCD phụ và giảm I/O + Page Priority. Tự khôi phục khi thoát game.</sys:String>
+    <sys:String x:Key="Str.Tools.TimerRes">Giữ Timer 0.5 ms (chỉ khi cắm sạc)</sys:String>
+    <sys:String x:Key="Str.Tools.TimerResTip">Yêu cầu độ phân giải timer 0.5 ms trong lúc Gaming Boost bật (tự nhả ngay khi rút sạc dùng pin hoặc tắt Gaming Boost). Trên Windows 11 cần bật thêm Global Timer để áp dụng cho game.</sys:String>
+    <sys:String x:Key="Str.Tools.AutoStandby">Tự dọn Standby RAM khi RAM trống &lt; 1 GB</sys:String>
+    <sys:String x:Key="Str.Tools.AutoStandbyTip">Tự động dọn bộ nhớ Standby (kiểu ISLC) khi RAM trống thật sự dưới 1 GB và Standby từ 1 GB trở lên (tối đa mỗi 30 giây).</sys:String>
+    <sys:String x:Key="Str.Tools.ServicePause">Tạm dừng WSearch khi đang trong trận</sys:String>
+    <sys:String x:Key="Str.Tools.ServicePauseTip">Tạm dừng dịch vụ đánh chỉ mục Windows Search (WSearch) khi game đang chạy toàn màn hình để tránh nghẽn đĩa, tự khởi động lại ngay khi thoát game hoặc tắt Gaming Boost.</sys:String>
     <sys:String x:Key="Str.Tools.Purge">Dọn RAM Standby</sys:String>
     <sys:String x:Key="Str.Tools.NetworkSection">MẠNG / PING (KHÔNG TĂNG FPS)</sys:String>
     <sys:String x:Key="Str.Tools.Flush">Flush DNS / ARP</sys:String>
@@ -82,7 +91,7 @@
     <sys:String x:Key="Str.Log.Clear">Xóa màn hình</sys:String>
 
     <sys:String x:Key="Str.Reboot.Banner">Một số thay đổi cần khởi động lại máy để có hiệu lực đầy đủ.</sys:String>
-    <sys:String x:Key="Str.AntiCheatNote">Không tắt Defender / Firewall / Core Isolation / TPM / Secure Boot · Không đụng Pagefile · Tương thích Anti-Cheat</sys:String>
+    <sys:String x:Key="Str.AntiCheatNote">Chế độ 1 chạm không tắt Defender / Firewall / Core Isolation / Pagefile · Mục Chuyên sâu chỉ bật thủ công trong Tùy chỉnh và có hoàn tác 100%</sys:String>
     <sys:String x:Key="Str.Tools.Afterburner">MSI Afterburner · hiện FPS / nhiệt độ trong game</sys:String>
     <sys:String x:Key="Str.Tools.AfterburnerTip">BẬT: mở MSI Afterburner (nó tự chạy RTSS để hiện FPS, nhiệt độ ngay trong game). TẮT: đóng Afterburner và RTSS. App chỉ mở/đóng chương trình bạn đã cài, không chỉnh xung GPU và không can thiệp vào game. Nên bật/tắt khi đang ở ngoài game.</sys:String>
     <sys:String x:Key="Str.Tools.AfterburnerPick">Chọn file MSIAfterburner.exe…</sys:String>

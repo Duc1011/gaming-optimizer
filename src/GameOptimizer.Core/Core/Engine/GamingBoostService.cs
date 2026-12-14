@@ -1,3 +1,4 @@
+using GameOptimizer.Core.Constants;
 using GameOptimizer.Core.Contracts;
 using GameOptimizer.Core.Models;
 using GameOptimizer.Core.Safety;
@@ -5,37 +6,62 @@ using GameOptimizer.Core.Safety;
 namespace GameOptimizer.Core.Engine;
 
 /// <summary>
-/// Adjusts scheduling for the foreground game and measured background CPU competitors during a game session.
+/// Runtime Gaming Boost session controller (100% anti-cheat safe, zero DLL injection):
+///   - Foreground game priority + EcoQoS + CPU Sets (P-Core / V-Cache CCD pinning) + I/O &amp; Page priority.
+///   - Measured background resource-hog throttling (BELOW_NORMAL + EcoQoS + E-Core/secondary CCD + VeryLow I/O &amp; Page priority).
+///   - 8-second alt-tab / multi-monitor grace period while the game process stays alive.
+///   - Opt-in AC-only 0.5 ms Timer Resolution, threshold-gated Standby List auto-cleaner, and WSearch session pauser.
+/// Every change is restored immediately on game exit, grace expiry, toggle off, or <see cref="Stop"/>.
 /// </summary>
 public sealed class GamingBoostService : IDisposable
 {
     private static readonly TimeSpan CheckInterval = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan MinPurgeInterval = TimeSpan.FromSeconds(30);
     private const double MinBackgroundCoreShare = 0.25;
+    private const string SearchServiceName = "WSearch";
 
     private readonly INativeSystem _native;
     private readonly ILogSink _log;
     private readonly IProcessBoostService? _processBoost;
+    private readonly IWindowsServiceController? _serviceController;
     private readonly object _gate = new();
 
     private CancellationTokenSource? _cts;
     private int? _foregroundGamePid;
+    private long? _foregroundGameIdentity;
+    private DateTime? _focusLostSinceUtc;
     private DateTime? _lastBackgroundSampleAt;
+    private DateTime _lastPurgeUtc = DateTime.MinValue;
     private Dictionary<int, BackgroundCpuSample> _backgroundSamples = new();
     private ProcessAdjustment? _boostedGame;
     private readonly Dictionary<int, ProcessAdjustment> _throttledHogs = new();
     private HashSet<string> _customGameProcesses = new(StringComparer.OrdinalIgnoreCase);
 
-    private sealed record ProcessAdjustment(int Pid, string Name, long Identity, uint? PriorityBefore, uint PriorityApplied,
-        bool EcoQosChanged, bool? EcoQosBefore, bool EcoQosApplied);
+    private sealed record ProcessAdjustment(
+        int Pid,
+        string Name,
+        long Identity,
+        uint? PriorityBefore,
+        uint PriorityApplied,
+        bool EcoQosChanged,
+        bool? EcoQosBefore,
+        bool EcoQosApplied,
+        bool CpuSetsPinned,
+        int? IoPriorityBefore,
+        int? IoPriorityApplied,
+        int? PagePriorityBefore,
+        int? PagePriorityApplied);
 
     public GamingBoostService(
         INativeSystem native,
         ILogSink log,
-        IProcessBoostService? processBoost = null)
+        IProcessBoostService? processBoost = null,
+        IWindowsServiceController? serviceController = null)
     {
         _native = native;
         _log = log;
         _processBoost = processBoost;
+        _serviceController = serviceController;
     }
 
     public event EventHandler? StateChanged;
@@ -50,11 +76,34 @@ public sealed class GamingBoostService : IDisposable
 
     public int ThrottledHogCount => _throttledHogs.Count;
 
+    public bool IsTimerHeld { get; private set; }
+
+    public int PurgeCount { get; private set; }
+
+    public bool IsSearchServicePaused { get; private set; }
+
+    public bool IsGameCpuSetPinned => _boostedGame?.CpuSetsPinned == true;
+
+    /// <summary>Alt-tab / multi-monitor grace period before dropping boost when focus briefly leaves a running game.</summary>
+    public TimeSpan FocusLossGracePeriod { get; set; } = TimeSpan.FromSeconds(8);
+
     /// <summary>Raise a normal-priority foreground game to Above Normal on AC.</summary>
     public bool EnableProcessBoost { get; set; }
 
-    /// <summary>Enable background hog throttling (BELOW_NORMAL + EcoQoS ON) while a game is foreground.</summary>
+    /// <summary>Enable background hog throttling (BELOW_NORMAL + EcoQoS ON + VeryLow I/O/Page) while a game is active.</summary>
     public bool EnableBackgroundThrottle { get; set; } = true;
+
+    /// <summary>Pin foreground game to P-Cores / V-Cache CCD and background hogs to E-Cores / secondary CCD when asymmetric CPU detected.</summary>
+    public bool EnableCpuSetPinning { get; set; } = true;
+
+    /// <summary>Opt-in AC-only 0.5 ms Timer Resolution while Gaming Boost is active (auto-released on battery &amp; Stop).</summary>
+    public bool EnableTimerResolution { get; set; }
+
+    /// <summary>Opt-in threshold-gated Standby List auto-cleaner (Free &lt; 1024 MB &amp;&amp; Standby &gt;= 1024 MB, max once / 30s).</summary>
+    public bool EnableAutoStandbyPurge { get; set; }
+
+    /// <summary>Opt-in pause of Windows Search (WSearch) during active gameplay, auto-resumed on game exit / Stop.</summary>
+    public bool EnableServicePause { get; set; }
 
     /// <summary>Replaces the executable names recognized as games without racing the worker.</summary>
     public void SetCustomGameProcesses(IEnumerable<string> names)
@@ -78,6 +127,7 @@ public sealed class GamingBoostService : IDisposable
             _cts = new CancellationTokenSource();
             var token = _cts.Token;
             IsActive = true;
+            SyncTimerResolutionLocked();
             _log.Info("Gaming Boost bật. Đang chờ game ở cửa sổ trước.");
             _ = Task.Run(() => LoopAsync(token), token);
         }
@@ -98,7 +148,9 @@ public sealed class GamingBoostService : IDisposable
             _cts?.Dispose();
             _cts = null;
 
+            ReleaseTimerResolutionLocked();
             RestoreAllProcessesLocked(logRestore: true);
+            ResumeSearchServiceLocked();
             ClearForegroundGame();
             IsActive = false;
             _log.Info("Gaming Boost tắt.");
@@ -112,7 +164,7 @@ public sealed class GamingBoostService : IDisposable
 
     private void CheckOnce(DateTime now, CancellationToken cancellationToken)
     {
-        bool stateChanged;
+        var stateChanged = false;
 
         lock (_gate)
         {
@@ -121,14 +173,75 @@ public sealed class GamingBoostService : IDisposable
                 return;
             }
 
-            stateChanged = UpdateProcessBoostLocked(now);
+            stateChanged |= SyncTimerResolutionLocked();
+            stateChanged |= UpdateProcessBoostLocked(now);
+            stateChanged |= CheckAutoStandbyPurgeLocked(now);
         }
 
         if (stateChanged)
         {
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
+    }
 
+    private bool SyncTimerResolutionLocked()
+    {
+        var shouldHold = EnableTimerResolution && _native.GetCurrentPowerSource() != PowerSource.Battery;
+        if (shouldHold && !IsTimerHeld)
+        {
+            if (_native.SetTimerResolution(NativeConstants.TimerResolutionHalfMs, true, out var current))
+            {
+                IsTimerHeld = true;
+                _log.Info($"Gaming Boost: đã bật Timer Resolution {current / 10000.0:0.###} ms (AC).");
+                return true;
+            }
+
+            return false;
+        }
+
+        if (!shouldHold && IsTimerHeld)
+        {
+            ReleaseTimerResolutionLocked();
+            return true;
+        }
+
+        return false;
+    }
+
+    private void ReleaseTimerResolutionLocked()
+    {
+        if (!IsTimerHeld)
+        {
+            return;
+        }
+
+        _native.SetTimerResolution(NativeConstants.TimerResolutionHalfMs, false, out _);
+        IsTimerHeld = false;
+    }
+
+    private bool CheckAutoStandbyPurgeLocked(DateTime now)
+    {
+        if (!EnableAutoStandbyPurge || now - _lastPurgeUtc < MinPurgeInterval)
+        {
+            return false;
+        }
+
+        var mem = _native.GetMemoryStatus();
+        if (mem.FreeMb is null || mem.StandbyMb is null || mem.FreeMb >= 1024 || mem.StandbyMb < 1024)
+        {
+            return false;
+        }
+
+        _lastPurgeUtc = now;
+        if (_native.PurgeStandbyList(out var error))
+        {
+            PurgeCount++;
+            _log.Info($"Gaming Boost: RAM trống còn {mem.FreeMb} MB → đã tự dọn {mem.StandbyMb} MB Standby.");
+            return true;
+        }
+
+        _log.Warn($"Gaming Boost: không dọn được Standby ({error}).");
+        return false;
     }
 
     private bool UpdateProcessBoostLocked(DateTime now)
@@ -138,50 +251,84 @@ public sealed class GamingBoostService : IDisposable
             return false;
         }
 
-        var fg = EnableProcessBoost || EnableBackgroundThrottle ? _processBoost.GetForegroundProcess() : null;
-        if (fg is null || !ProcessBoostRules.IsLikelyGame(fg, _customGameProcesses))
+        var wantsAnyGameFeature = EnableProcessBoost || EnableBackgroundThrottle || EnableCpuSetPinning || EnableServicePause;
+        var fg = wantsAnyGameFeature ? _processBoost.GetForegroundProcess() : null;
+        var fgIsGame = fg is not null && ProcessBoostRules.IsLikelyGame(fg, _customGameProcesses);
+
+        if (!fgIsGame || fg is null)
         {
-            if (_foregroundGamePid is not null)
+            if (_foregroundGamePid is null)
             {
-                RestoreAllProcessesLocked(logRestore: false);
-                ClearForegroundGame();
-                return true;
+                return false;
             }
 
-            return false;
+            // Keep boost alive briefly during alt-tab / multi-monitor clicks if the game process is still running.
+            var gameStillAlive = _foregroundGameIdentity is { } id
+                && _processBoost.GetProcessIdentity(_foregroundGamePid.Value) == id;
+            if (gameStillAlive && FocusLossGracePeriod > TimeSpan.Zero)
+            {
+                _focusLostSinceUtc ??= now;
+                if (now - _focusLostSinceUtc.Value < FocusLossGracePeriod)
+                {
+                    return false;
+                }
+            }
+
+            RestoreAllProcessesLocked(logRestore: false);
+            ResumeSearchServiceLocked();
+            ClearForegroundGame();
+            return true;
         }
 
+        _focusLostSinceUtc = null;
         var changed = false;
         if (_foregroundGamePid != fg.ProcessId)
         {
             RestoreAllProcessesLocked(logRestore: false);
             ClearForegroundGame();
             _foregroundGamePid = fg.ProcessId;
+            _foregroundGameIdentity = _processBoost.GetProcessIdentity(fg.ProcessId);
             ForegroundGameName = fg.ProcessName;
             changed = true;
         }
 
-        var canBoostGame = EnableProcessBoost && _native.GetCurrentPowerSource() == PowerSource.Ac;
-        if (_boostedGame is { } prev && (!canBoostGame || _processBoost.GetProcessIdentity(prev.Pid) != prev.Identity))
+        var onAc = _native.GetCurrentPowerSource() == PowerSource.Ac;
+        var topology = EnableCpuSetPinning ? _processBoost.GetCpuSetTopology() : null;
+        var useCpuSets = topology is { HasAsymmetry: true };
+        var wantsGameAdjustment = (EnableProcessBoost && onAc) || useCpuSets;
+
+        if (_boostedGame is { } prev)
         {
-            RestoreBoostedGameLocked();
-            changed = true;
+            var identityLost = _processBoost.GetProcessIdentity(prev.Pid) != prev.Identity;
+            var priorityTurnedOff = prev.PriorityBefore is not null && !(EnableProcessBoost && onAc);
+            var ecoQosTurnedOff = prev.EcoQosChanged && !(EnableProcessBoost && onAc);
+            var cpuSetTurnedOff = prev.CpuSetsPinned && !useCpuSets;
+            if (identityLost || !wantsGameAdjustment || priorityTurnedOff || ecoQosTurnedOff || cpuSetTurnedOff)
+            {
+                RestoreBoostedGameLocked();
+                changed = true;
+            }
         }
 
-        if (canBoostGame && _boostedGame is null)
+        if (wantsGameAdjustment && _boostedGame is null)
         {
-            var adjustment = AdjustProcess(fg.ProcessId, fg.ProcessName, ProcessBoostRules.AboveNormalPriorityClass, ecoQos: false);
+            var adjustment = AdjustGameProcess(
+                fg.ProcessId,
+                fg.ProcessName,
+                applyPriorityAndQos: EnableProcessBoost && onAc,
+                primaryCpuSets: useCpuSets ? topology!.PrimaryGameCpuSetIds : null);
             if (adjustment is not null)
             {
                 _boostedGame = adjustment;
-                _log.Success($"Gaming Boost: đã điều chỉnh ưu tiên hoặc EcoQoS cho '{fg.ProcessName}'.");
+                var detail = adjustment.CpuSetsPinned ? $" + CPU Sets ({topology!.Description})" : string.Empty;
+                _log.Success($"Gaming Boost: đã tối ưu tiến trình '{fg.ProcessName}'{detail}.");
                 changed = true;
             }
         }
 
         if (EnableBackgroundThrottle)
         {
-            changed |= ThrottleBackgroundHogsLocked(fg.ProcessId, now);
+            changed |= ThrottleBackgroundHogsLocked(fg.ProcessId, now, useCpuSets ? topology!.SecondaryBackgroundCpuSetIds : null);
         }
         else if (_throttledHogs.Count > 0)
         {
@@ -195,10 +342,57 @@ public sealed class GamingBoostService : IDisposable
             _backgroundSamples.Clear();
         }
 
+        if (EnableServicePause)
+        {
+            changed |= PauseSearchServiceLocked();
+        }
+        else if (IsSearchServicePaused)
+        {
+            ResumeSearchServiceLocked();
+            changed = true;
+        }
+
         return changed;
     }
 
-    private bool ThrottleBackgroundHogsLocked(int activeGamePid, DateTime now)
+    private bool PauseSearchServiceLocked()
+    {
+        if (IsSearchServicePaused || _serviceController is null)
+        {
+            return false;
+        }
+
+        if (!_serviceController.IsRunning(SearchServiceName))
+        {
+            return false;
+        }
+
+        if (_serviceController.Stop(SearchServiceName, TimeSpan.FromSeconds(5)))
+        {
+            IsSearchServicePaused = true;
+            _log.Info("Gaming Boost: đã tạm dừng Windows Search (WSearch) trong phiên chơi.");
+            return true;
+        }
+
+        return false;
+    }
+
+    private void ResumeSearchServiceLocked()
+    {
+        if (!IsSearchServicePaused || _serviceController is null)
+        {
+            IsSearchServicePaused = false;
+            return;
+        }
+
+        IsSearchServicePaused = false;
+        if (_serviceController.Start(SearchServiceName, TimeSpan.FromSeconds(5)))
+        {
+            _log.Info("Gaming Boost: đã khởi động lại Windows Search (WSearch).");
+        }
+    }
+
+    private bool ThrottleBackgroundHogsLocked(int activeGamePid, DateTime now, uint[]? secondaryCpuSets)
     {
         if (_processBoost is null)
         {
@@ -244,7 +438,7 @@ public sealed class GamingBoostService : IDisposable
                 continue;
             }
 
-            var adjustment = AdjustProcess(proc.ProcessId, proc.ProcessName, ProcessBoostRules.BelowNormalPriorityClass, ecoQos: true, identity);
+            var adjustment = AdjustBackgroundHog(proc.ProcessId, proc.ProcessName, identity, secondaryCpuSets);
             if (adjustment is not null)
             {
                 _throttledHogs[proc.ProcessId] = adjustment;
@@ -261,28 +455,127 @@ public sealed class GamingBoostService : IDisposable
 
         if (newlyThrottled > 0)
         {
-            _log.Info($"Gaming Boost: phát hiện {newlyThrottled} tiến trình nền dùng CPU và giảm ưu tiên trong phiên chơi.");
+            _log.Info($"Gaming Boost: phát hiện {newlyThrottled} tiến trình nền dùng CPU và giảm ưu tiên/I/O trong phiên chơi.");
         }
 
         return newlyThrottled > 0 || pruned;
     }
 
-    private ProcessAdjustment? AdjustProcess(int pid, string name, uint priority, bool ecoQos, long? sampledIdentity = null)
+    private ProcessAdjustment? AdjustGameProcess(int pid, string name, bool applyPriorityAndQos, uint[]? primaryCpuSets)
     {
-        if (_processBoost is null || _processBoost.GetProcessIdentity(pid) is not { } identity
-            || (sampledIdentity is not null && sampledIdentity != identity))
+        if (_processBoost is null || _processBoost.GetProcessIdentity(pid) is not { } identity)
+        {
+            return null;
+        }
+
+        uint? previousPriority = null;
+        var priorityChanged = false;
+        var ecoQosChanged = false;
+        bool? previousEcoQos = null;
+        int? ioBefore = null;
+        int? ioApplied = null;
+        int? pageBefore = null;
+        int? pageApplied = null;
+
+        if (applyPriorityAndQos)
+        {
+            previousPriority = _processBoost.GetPriorityClass(pid);
+            priorityChanged = previousPriority == ProcessBoostRules.NormalPriorityClass
+                && _processBoost.SetPriorityClass(pid, ProcessBoostRules.AboveNormalPriorityClass, identity);
+            ecoQosChanged = _processBoost.TryGetEcoQos(pid, out previousEcoQos)
+                && previousEcoQos == true
+                && _processBoost.SetEcoQos(pid, false, identity);
+
+            var curIo = _processBoost.GetIoPriority(pid);
+            if (curIo is not null && curIo < ProcessBoostRules.IoPriorityNormal
+                && _processBoost.SetIoPriority(pid, ProcessBoostRules.IoPriorityNormal, identity))
+            {
+                ioBefore = curIo;
+                ioApplied = ProcessBoostRules.IoPriorityNormal;
+            }
+
+            var curPage = _processBoost.GetPagePriority(pid);
+            if (curPage is not null && curPage < ProcessBoostRules.PagePriorityNormal
+                && _processBoost.SetPagePriority(pid, ProcessBoostRules.PagePriorityNormal, identity))
+            {
+                pageBefore = curPage;
+                pageApplied = ProcessBoostRules.PagePriorityNormal;
+            }
+        }
+
+        var cpuSetsPinned = primaryCpuSets is { Length: > 0 }
+            && _processBoost.SetProcessDefaultCpuSets(pid, primaryCpuSets, identity);
+
+        return priorityChanged || ecoQosChanged || cpuSetsPinned || ioApplied is not null || pageApplied is not null
+            ? new ProcessAdjustment(
+                pid,
+                name,
+                identity,
+                priorityChanged ? previousPriority : null,
+                ProcessBoostRules.AboveNormalPriorityClass,
+                ecoQosChanged,
+                previousEcoQos,
+                false,
+                cpuSetsPinned,
+                ioBefore,
+                ioApplied,
+                pageBefore,
+                pageApplied)
+            : null;
+    }
+
+    private ProcessAdjustment? AdjustBackgroundHog(int pid, string name, long sampledIdentity, uint[]? secondaryCpuSets)
+    {
+        if (_processBoost is null || _processBoost.GetProcessIdentity(pid) is not { } identity || sampledIdentity != identity)
         {
             return null;
         }
 
         var previousPriority = _processBoost.GetPriorityClass(pid);
         var priorityChanged = previousPriority == ProcessBoostRules.NormalPriorityClass
-            && _processBoost.SetPriorityClass(pid, priority, identity);
+            && _processBoost.SetPriorityClass(pid, ProcessBoostRules.BelowNormalPriorityClass, identity);
         var ecoQosChanged = _processBoost.TryGetEcoQos(pid, out var previousEcoQos)
-            && (ecoQos ? previousEcoQos is null : previousEcoQos == true)
-            && _processBoost.SetEcoQos(pid, ecoQos, identity);
-        return priorityChanged || ecoQosChanged
-            ? new ProcessAdjustment(pid, name, identity, priorityChanged ? previousPriority : null, priority, ecoQosChanged, previousEcoQos, ecoQos)
+            && previousEcoQos is null
+            && _processBoost.SetEcoQos(pid, true, identity);
+
+        var cpuSetsPinned = secondaryCpuSets is { Length: > 0 }
+            && _processBoost.SetProcessDefaultCpuSets(pid, secondaryCpuSets, identity);
+
+        int? ioBefore = null;
+        int? ioApplied = null;
+        var curIo = _processBoost.GetIoPriority(pid);
+        if (curIo is not null && curIo > ProcessBoostRules.IoPriorityVeryLow
+            && _processBoost.SetIoPriority(pid, ProcessBoostRules.IoPriorityVeryLow, identity))
+        {
+            ioBefore = curIo;
+            ioApplied = ProcessBoostRules.IoPriorityVeryLow;
+        }
+
+        int? pageBefore = null;
+        int? pageApplied = null;
+        var curPage = _processBoost.GetPagePriority(pid);
+        if (curPage is not null && curPage > ProcessBoostRules.PagePriorityVeryLow
+            && _processBoost.SetPagePriority(pid, ProcessBoostRules.PagePriorityVeryLow, identity))
+        {
+            pageBefore = curPage;
+            pageApplied = ProcessBoostRules.PagePriorityVeryLow;
+        }
+
+        return priorityChanged || ecoQosChanged || cpuSetsPinned || ioApplied is not null || pageApplied is not null
+            ? new ProcessAdjustment(
+                pid,
+                name,
+                identity,
+                priorityChanged ? previousPriority : null,
+                ProcessBoostRules.BelowNormalPriorityClass,
+                ecoQosChanged,
+                previousEcoQos,
+                true,
+                cpuSetsPinned,
+                ioBefore,
+                ioApplied,
+                pageBefore,
+                pageApplied)
             : null;
     }
 
@@ -299,7 +592,16 @@ public sealed class GamingBoostService : IDisposable
         var qosOk = !adjustment.EcoQosChanged
             || (_processBoost.TryGetEcoQos(adjustment.Pid, out var current)
                 && (current != adjustment.EcoQosApplied || _processBoost.SetEcoQos(adjustment.Pid, adjustment.EcoQosBefore, adjustment.Identity)));
-        if (!priorityOk || !qosOk)
+        var cpuSetOk = !adjustment.CpuSetsPinned
+            || _processBoost.SetProcessDefaultCpuSets(adjustment.Pid, null, adjustment.Identity);
+        var ioOk = adjustment.IoPriorityBefore is not { } ioBefore
+            || (_processBoost.GetIoPriority(adjustment.Pid) is { } curIo
+                && (curIo != adjustment.IoPriorityApplied || _processBoost.SetIoPriority(adjustment.Pid, ioBefore, adjustment.Identity)));
+        var pageOk = adjustment.PagePriorityBefore is not { } pageBefore
+            || (_processBoost.GetPagePriority(adjustment.Pid) is { } curPage
+                && (curPage != adjustment.PagePriorityApplied || _processBoost.SetPagePriority(adjustment.Pid, pageBefore, adjustment.Identity)));
+
+        if (!priorityOk || !qosOk || !cpuSetOk || !ioOk || !pageOk)
         {
             _log.Warn($"Gaming Boost: chưa ghi lại được toàn bộ thiết lập tiến trình '{adjustment.Name}'.");
         }
@@ -323,7 +625,7 @@ public sealed class GamingBoostService : IDisposable
 
         if (logRestore && count > 0)
         {
-            _log.Info($"Gaming Boost: đã xử lý khôi phục ưu tiên/EcoQoS cho {count} tiến trình.");
+            _log.Info($"Gaming Boost: đã xử lý khôi phục ưu tiên/EcoQoS/CPU Sets cho {count} tiến trình.");
         }
     }
 
@@ -340,6 +642,8 @@ public sealed class GamingBoostService : IDisposable
     private void ClearForegroundGame()
     {
         _foregroundGamePid = null;
+        _foregroundGameIdentity = null;
+        _focusLostSinceUtc = null;
         ForegroundGameName = null;
         _lastBackgroundSampleAt = null;
         _backgroundSamples.Clear();

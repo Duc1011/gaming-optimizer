@@ -42,6 +42,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private bool _isBoostOn;
     private bool _enableProcessBoost;
     private bool _enableBackgroundThrottle;
+    private bool _enableCpuSetPinning;
+    private bool _enableTimerResolution;
+    private bool _enableAutoStandbyPurge;
+    private bool _enableServicePause;
+    private bool _isHardwareAdvisoriesExpanded = true;
     private bool _isLogExpanded = true;
     private bool _rebootRequired;
     private bool _hasBackup;
@@ -80,6 +85,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     // Runtime Gaming Boost live status
     private string _boostProcessStatusText = "Gaming Boost đang tắt.";
     private string _boostProcessStatusKind = "idle";
+    private string _boostRuntimeDetailsText = string.Empty;
 
     public MainViewModel(Dispatcher dispatcher)
     {
@@ -90,6 +96,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _closeToTray = _state.CloseToTray;
         _app.Boost.EnableProcessBoost = _enableProcessBoost = _state.EnableGameProcessPriority;
         _app.Boost.EnableBackgroundThrottle = _enableBackgroundThrottle = _state.EnableMeasuredBackgroundThrottle;
+        _app.Boost.EnableCpuSetPinning = _enableCpuSetPinning = _state.EnableCpuSetPinning;
+        _app.Boost.EnableTimerResolution = _enableTimerResolution = _state.EnableTimerResolution;
+        _app.Boost.EnableAutoStandbyPurge = _enableAutoStandbyPurge = _state.EnableAutoStandbyPurge;
+        _app.Boost.EnableServicePause = _enableServicePause = _state.EnableServicePause;
 
         _app.Boost.StateChanged += (_, _) => _dispatcher.InvokeAsync(() =>
         {
@@ -147,6 +157,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OpenLogFolderCommand = new RelayCommand(_ => OpenFolder(_app.LogDirectory));
         ClearLogCommand = new RelayCommand(_ => Logs.Clear());
         ToggleLogCommand = new RelayCommand(_ => IsLogExpanded = !IsLogExpanded);
+        ToggleHardwareAdvisoriesCommand = new RelayCommand(_ => IsHardwareAdvisoriesExpanded = !IsHardwareAdvisoriesExpanded);
 
         RefreshBoostStatus();
     }
@@ -160,6 +171,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<MetricRow> Metrics { get; }
 
     public ObservableCollection<GameExecutableItem> GameExecutables { get; } = new();
+
+    public ObservableCollection<string> HardwareAdvisories { get; } = new();
 
     public ObservableCollection<LogLineViewModel> Logs { get; } = new();
 
@@ -192,6 +205,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public ICommand ClearLogCommand { get; }
 
     public ICommand ToggleLogCommand { get; }
+
+    public ICommand ToggleHardwareAdvisoriesCommand { get; }
+
+    // ---------------------------------------------------------------- BIOS / Hardware Bottleneck Advisories
+
+    public bool HasHardwareAdvisories => HardwareAdvisories.Count > 0;
+
+    public string HardwareAdvisoriesHeader =>
+        $"⚠ PHÁT HIỆN {HardwareAdvisories.Count} NGHẼN PHẦN CỨNG / BIOS — CÓ THỂ MẤT 10–35% FPS";
+
+    public bool IsHardwareAdvisoriesExpanded
+    {
+        get => _isHardwareAdvisoriesExpanded;
+        set => Set(ref _isHardwareAdvisoriesExpanded, value);
+    }
 
     // ---------------------------------------------------------------- FPS Health Advisory Banner
 
@@ -342,6 +370,66 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    public bool EnableCpuSetPinning
+    {
+        get => _enableCpuSetPinning;
+        set
+        {
+            if (Set(ref _enableCpuSetPinning, value))
+            {
+                _app.Boost.EnableCpuSetPinning = value;
+                _state.EnableCpuSetPinning = value;
+                SaveState();
+                RefreshBoostStatus();
+            }
+        }
+    }
+
+    public bool EnableTimerResolution
+    {
+        get => _enableTimerResolution;
+        set
+        {
+            if (Set(ref _enableTimerResolution, value))
+            {
+                _app.Boost.EnableTimerResolution = value;
+                _state.EnableTimerResolution = value;
+                SaveState();
+                RefreshBoostStatus();
+            }
+        }
+    }
+
+    public bool EnableAutoStandbyPurge
+    {
+        get => _enableAutoStandbyPurge;
+        set
+        {
+            if (Set(ref _enableAutoStandbyPurge, value))
+            {
+                _app.Boost.EnableAutoStandbyPurge = value;
+                _state.EnableAutoStandbyPurge = value;
+                SaveState();
+                RefreshBoostStatus();
+            }
+        }
+    }
+
+    public bool EnableServicePause
+    {
+        get => _enableServicePause;
+        set
+        {
+            if (Set(ref _enableServicePause, value))
+            {
+                _app.Boost.EnableServicePause = value;
+                _state.EnableServicePause = value;
+                SaveState();
+                RefreshBoostStatus();
+            }
+        }
+    }
+
     public string BoostProcessStatusText
     {
         get => _boostProcessStatusText;
@@ -354,6 +442,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         get => _boostProcessStatusKind;
         private set => Set(ref _boostProcessStatusKind, value);
     }
+
+    public string BoostRuntimeDetailsText
+    {
+        get => _boostRuntimeDetailsText;
+        private set
+        {
+            if (Set(ref _boostRuntimeDetailsText, value))
+            {
+                OnPropertyChanged(nameof(HasBoostRuntimeDetails));
+            }
+        }
+    }
+
+    public bool HasBoostRuntimeDetails => !string.IsNullOrEmpty(_boostRuntimeDetailsText);
 
     // ---------------------------------------------------------------- Per-Game GPU Picker state
 
@@ -624,6 +726,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _latestSnapshot = before;
             UpdateMetricsTable(before, after: null);
             UpdateFpsHealthBanner(before);
+            if (before.HardwareAdvisories.Count > 0)
+            {
+                _app.Log.Warn($"Phát hiện {before.HardwareAdvisories.Count} cảnh báo phần cứng / BIOS — xem chi tiết ở thanh cảnh báo phía trên.");
+            }
+
             RefreshBoostStatus();
 
             await RefreshStatesAsync();
@@ -793,7 +900,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 var names = string.Join("\n• ", selected.Where(p => p.Tweak.RiskLevel == RiskLevel.Advanced).Select(p => p.Tweak.Name));
                 var answer = MessageBox.Show(
-                    $"Bạn đã chọn hạng mục NÂNG CAO:\n• {names}\n\nCác mục này sẽ được sao lưu trước khi thay đổi. Một số mục có thể cần khởi động lại để có hiệu lực. Tiếp tục?",
+                    $"Bạn đã chọn hạng mục CHUYÊN SÂU:\n• {names}\n\nLưu ý: Một số mục có đánh đổi về Anti-Cheat (Vanguard / FACEIT AC), bảo mật hoặc độ ổn định và cần khởi động lại để có hiệu lực. Mọi thay đổi đều được sao lưu và có thể khôi phục 100%. Bạn chắc chắn muốn tiếp tục?",
                     Res("Str.AppTitle"),
                     MessageBoxButton.YesNo,
                     MessageBoxImage.Warning);
@@ -1341,17 +1448,67 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             BgHogsDetail = "Trong nhóm ứng dụng nền đã kiểm tra, mức dùng bộ nhớ riêng của từng ứng dụng dưới 256 MiB.";
             BgHogsToolTip = BgHogsDetail;
         }
+
+        // 4. BIOS / Hardware Bottleneck Advisories (RAM Single-Channel / XMP, 60Hz monitor, PCIe mismatch, GPU throttle)
+        HardwareAdvisories.Clear();
+        if (snap.HardwareAdvisories is not null)
+        {
+            foreach (var advisory in snap.HardwareAdvisories)
+            {
+                if (!string.IsNullOrWhiteSpace(advisory))
+                {
+                    HardwareAdvisories.Add(advisory);
+                }
+            }
+        }
+
+        OnPropertyChanged(nameof(HasHardwareAdvisories));
+        OnPropertyChanged(nameof(HardwareAdvisoriesHeader));
     }
 
     private void RefreshBoostStatus()
     {
         var boost = _app.Boost;
-        BoostProcessStatusKind = boost.BoostedGameName is not null || boost.ThrottledHogCount > 0 ? "ok" : "idle";
-        BoostProcessStatusText = !_app.Boost.IsActive
-            ? "Gaming Boost đang tắt."
-            : boost.ForegroundGameName is not { } game
-                ? "Đang chờ game ở cửa sổ trước…"
-                : $"{(boost.BoostedGameName is null ? "Đang theo dõi" : "Đã ưu tiên CPU")}: {game} · Hạ ưu tiên nền: {boost.ThrottledHogCount}";
+        var hasActiveEffect = boost.BoostedGameName is not null
+            || boost.ThrottledHogCount > 0
+            || boost.IsTimerHeld
+            || boost.IsGameCpuSetPinned
+            || boost.IsSearchServicePaused;
+        BoostProcessStatusKind = boost.IsActive && hasActiveEffect ? "ok" : "idle";
+
+        if (!boost.IsActive)
+        {
+            BoostProcessStatusText = "Gaming Boost đang tắt.";
+            BoostRuntimeDetailsText = string.Empty;
+            return;
+        }
+
+        BoostProcessStatusText = boost.ForegroundGameName is not { } game
+            ? "Đang chờ game ở cửa sổ trước…"
+            : $"{(boost.BoostedGameName is null ? "Đang theo dõi" : "Đã tối ưu game")}: {game} · Hạ ưu tiên nền: {boost.ThrottledHogCount}";
+
+        var parts = new List<string>
+        {
+            boost.IsTimerHeld
+                ? "Timer 0.5 ms: Đang giữ"
+                : EnableTimerResolution ? "Timer 0.5 ms: Chờ cắm sạc" : "Timer: Mặc định",
+            boost.IsGameCpuSetPinned
+                ? "CPU Sets: Đang ghim"
+                : EnableCpuSetPinning ? "CPU Sets: Sẵn sàng" : "CPU Sets: Tắt",
+            boost.IsSearchServicePaused
+                ? "WSearch: Đang tạm dừng"
+                : EnableServicePause ? "WSearch: Chờ vào trận" : "WSearch: Bình thường",
+        };
+        if (boost.PurgeCount > 0)
+        {
+            parts.Add($"Tự dọn Standby: {boost.PurgeCount} lần");
+        }
+        else if (EnableAutoStandbyPurge)
+        {
+            parts.Add("Tự dọn Standby: Sẵn sàng");
+        }
+
+        BoostRuntimeDetailsText = string.Join(" · ", parts);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -1380,7 +1537,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             : string.Empty;
         Hardware[1].Value = Short(gpuName, 26) + vramTag;
 
-        Hardware[2].Value = $"{p.RamTotalMb / 1024.0:0} GB";
+        var ramSpeed = p.RamConfiguredMhz > 0 ? $" · {p.RamConfiguredMhz} MT/s" : string.Empty;
+        var ramChannel = p.IsLikelySingleChannel ? " · 1 thanh" : string.Empty;
+        Hardware[2].Value = $"{p.RamTotalMb / 1024.0:0} GB{ramSpeed}{ramChannel}";
         Hardware[3].Value = p.Disks.Count == 0
             ? "Không xác định"
             : string.Join(" + ", p.Disks.Select(d => d.MediaType switch

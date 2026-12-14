@@ -25,6 +25,17 @@ public static class RegistryPaths
     public const string SessionManagerKernel = @"SYSTEM\CurrentControlSet\Control\Session Manager\kernel";
     public const string GlobalTimerResolutionRequests = "GlobalTimerResolutionRequests";
 
+    /// <summary>HKLM. Kernel Memory Management (CPU Spectre/Meltdown mitigation overrides).</summary>
+    public const string MemoryManagement = @"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management";
+    public const string FeatureSettingsOverride = "FeatureSettingsOverride";
+    public const string FeatureSettingsOverrideMask = "FeatureSettingsOverrideMask";
+
+    /// <summary>HKLM. Device Guard / VBS &amp; Memory Integrity (opt-in Advanced only).</summary>
+    public const string DeviceGuard = @"SYSTEM\CurrentControlSet\Control\DeviceGuard";
+    public const string DeviceGuardVbsValue = "EnableVirtualizationBasedSecurity";
+    public const string HvciScenario = @"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity";
+    public const string HvciEnabledValue = "Enabled";
+
     // ---- GPU ---------------------------------------------------------------------------------
 
     /// <summary>HKCU. Xbox Game Bar background recording (Game DVR).</summary>
@@ -48,12 +59,15 @@ public static class RegistryPaths
     public const string Dwm = @"SOFTWARE\Microsoft\Windows\Dwm";
     public const string OverlayTestMode = "OverlayTestMode";
 
-    /// <summary>HKLM. PnP device instances; MSI properties live under each PCI instance.</summary>
+    /// <summary>HKLM. PnP device instances; MSI and Interrupt Affinity Policy live under each PCI instance.</summary>
     public const string EnumRoot = @"SYSTEM\CurrentControlSet\Enum";
     public const string MsiPropertiesSubKey = @"Device Parameters\Interrupt Management\MessageSignaledInterruptProperties";
     public const string MsiSupported = "MSISupported";
+    public const string InterruptAffinityPolicy = @"Device Parameters\Interrupt Management\Affinity Policy";
+    public const string DevicePolicy = "DevicePolicy";
+    public const string AssignmentSetOverride = "AssignmentSetOverride";
 
-    /// <summary>HKLM. Display adapter device class (0000, 0001...): VRAM, AMD ULPS, AMD UMD ShaderCache.</summary>
+    /// <summary>HKLM. Display adapter device class (0000, 0001...): VRAM, AMD ULPS, AMD UMD ShaderCache, AMD LargePage.</summary>
     public const string DisplayAdapterClass = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
     public const string DriverDesc = "DriverDesc";
     public const string MatchingDeviceId = "MatchingDeviceId";
@@ -63,6 +77,7 @@ public static class RegistryPaths
     public const string AmdEnableUlpsNa = "EnableUlps_NA";
     public const string AmdUmdSubKey = "UMD";
     public const string AmdShaderCache = "ShaderCache";
+    public const string KmdEnableInternalLargePage = "KMD_EnableInternalLargePage";
 
     /// <summary>HKCU. DirectX per-game GPU preference and Win11 Optimizations for Windowed Games.</summary>
     public const string DirectXUserGpuPreferences = @"Software\Microsoft\DirectX\UserGpuPreferences";

@@ -20,6 +20,15 @@ public sealed record ForegroundProcessInfo(
 
 public sealed record BackgroundCpuSample(int ProcessId, string ProcessName, long? Identity = null, long? CpuTicks = null);
 
+/// <summary>Asymmetric CPU Set topology (Intel Hybrid P/E cores or AMD Dual-CCD 3D V-Cache).</summary>
+public sealed record CpuSetTopology(
+    uint[] PrimaryGameCpuSetIds,
+    uint[] SecondaryBackgroundCpuSetIds,
+    string Description)
+{
+    public bool HasAsymmetry => PrimaryGameCpuSetIds.Length > 0 && SecondaryBackgroundCpuSetIds.Length > 0;
+}
+
 public sealed record SystemLoadInfo(
     int BackgroundProcessCount,
     int BackgroundHogCount,
@@ -70,8 +79,17 @@ public sealed record LogEntry(
 /// </summary>
 public sealed record CpuClockReading(double EffectiveMhz, double BaseMhz, double PerformancePercent);
 
-/// <summary>NVIDIA GPU temperature / graphics clock / board power from nvidia-smi (fields null when not reported).</summary>
-public sealed record GpuTelemetry(double? TemperatureC, double? GraphicsClockMhz, double? PowerWatts);
+/// <summary>NVIDIA GPU telemetry from nvidia-smi (fields null when not reported).</summary>
+public sealed record GpuTelemetry(
+    double? TemperatureC,
+    double? GraphicsClockMhz,
+    double? PowerWatts,
+    string? ThrottleReason = null,
+    string? PcieLinkSummary = null,
+    bool PcieLinkMismatch = false,
+    double? UtilizationPct = null,
+    double? VramUsedMb = null,
+    double? VramTotalMb = null);
 
 /// <summary>Result of the short all-core CPU load test.</summary>
 public sealed record CpuLoadTestResult(double PeakMhz, double AverageMhz, double BaseMhz, int Samples)
@@ -149,6 +167,35 @@ public sealed record DiagnosticSnapshot
 
     /// <summary>Why GPU telemetry is missing (no NVIDIA GPU, on battery so the dGPU is not woken, nvidia-smi absent).</summary>
     public string GpuNote { get; init; } = string.Empty;
+
+    public int RamDimmCount { get; init; }
+
+    public int RamConfiguredMhz { get; init; }
+
+    public int RamMaxSpeedMhz { get; init; }
+
+    public bool IsLikelySingleChannel { get; init; }
+
+    public bool IsRamBelowRatedSpeed { get; init; }
+
+    public int CurrentRefreshHz { get; init; }
+
+    public int MaxSupportedRefreshHz { get; init; }
+
+    public bool IsRefreshRateSuboptimal { get; init; }
+
+    public string? GpuThrottleReason { get; init; }
+
+    public string? PcieLinkSummary { get; init; }
+
+    public bool PcieLinkMismatch { get; init; }
+
+    public double? GpuUtilizationPct { get; init; }
+
+    public double? GpuVramUsedMb { get; init; }
+
+    /// <summary>Actionable Vietnamese hardware/BIOS bottleneck advisories (XMP, Dual-Channel, Hz, PCIe, Thermal/Power throttle).</summary>
+    public IReadOnlyList<string> HardwareAdvisories { get; init; } = Array.Empty<string>();
 
     /// <summary>
     /// IsOptimal of every supported, non-stateless tweak at capture time (keyed by tweak id). Lets the UI recount

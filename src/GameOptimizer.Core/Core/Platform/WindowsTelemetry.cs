@@ -75,7 +75,11 @@ internal static class WindowsTelemetry
         {
             var result = new ProcessRunner().Run(
                 exe,
-                new[] { "--query-gpu=temperature.gpu,clocks.gr,power.draw", "--format=csv,noheader,nounits" },
+                new[]
+                {
+                    "--query-gpu=temperature.gpu,clocks.gr,power.draw,clocks_throttle_reasons.active,pcie.link.gen.current,pcie.link.gen.max,pcie.link.width.current,pcie.link.width.max,utilization.gpu,memory.used,memory.total",
+                    "--format=csv,noheader,nounits",
+                },
                 TimeSpan.FromSeconds(5));
             return result.Success ? GameOptimizer.Diagnostics.TelemetryFormat.ParseNvidiaSmi(result.StdOut) : null;
         }

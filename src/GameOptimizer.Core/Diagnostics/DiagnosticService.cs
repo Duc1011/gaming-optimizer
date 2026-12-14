@@ -88,6 +88,7 @@ public sealed class DiagnosticService : IDiagnosticService
         var ping = await pingTask.ConfigureAwait(false);
         var (vbsText, vbsAdvisory) = BuildVbsSummary(profile.VbsRunning, profile.HvciRunning);
         var hagsVerdict = BuildHagsVerdict(profile, local.hagsEnabled);
+        var advisories = BuildHardwareAdvisories(profile, local.gpu);
 
         return new DiagnosticSnapshot
         {
@@ -125,6 +126,20 @@ public sealed class DiagnosticService : IDiagnosticService
             CpuBaseMhz = local.cpu?.BaseMhz,
             Gpu = local.gpu,
             GpuNote = local.gpuNote,
+            RamDimmCount = profile.RamDimmCount,
+            RamConfiguredMhz = profile.RamConfiguredMhz,
+            RamMaxSpeedMhz = profile.RamMaxSpeedMhz,
+            IsLikelySingleChannel = profile.IsLikelySingleChannel,
+            IsRamBelowRatedSpeed = profile.IsRamBelowRatedSpeed,
+            CurrentRefreshHz = profile.CurrentRefreshHz,
+            MaxSupportedRefreshHz = profile.MaxSupportedRefreshHz,
+            IsRefreshRateSuboptimal = profile.IsRefreshRateSuboptimal,
+            GpuThrottleReason = local.gpu?.ThrottleReason,
+            PcieLinkSummary = local.gpu?.PcieLinkSummary,
+            PcieLinkMismatch = local.gpu?.PcieLinkMismatch ?? false,
+            GpuUtilizationPct = local.gpu?.UtilizationPct,
+            GpuVramUsedMb = local.gpu?.VramUsedMb,
+            HardwareAdvisories = advisories,
         };
     }
 
@@ -218,6 +233,39 @@ public sealed class DiagnosticService : IDiagnosticService
         };
 
         return $"{configuration} · {vramLabel}";
+    }
+
+    /// <summary>Builds actionable Vietnamese hardware/BIOS bottleneck advisories from profile + GPU telemetry.</summary>
+    public static IReadOnlyList<string> BuildHardwareAdvisories(HardwareProfile profile, GpuTelemetry? gpu)
+    {
+        var list = new List<string>();
+
+        if (profile.IsLikelySingleChannel)
+        {
+            list.Add("RAM 1 thanh (Single-Channel): lắp thêm 1 thanh cùng dung lượng/bus để chạy Dual-Channel có thể tăng +10–35% FPS & 1% Low.");
+        }
+
+        if (profile.IsRamBelowRatedSpeed)
+        {
+            list.Add($"RAM đang chạy {profile.RamConfiguredMhz} MHz (thấp hơn mức {profile.RamMaxSpeedMhz} MHz): vào BIOS bật XMP / EXPO / DOCP để tăng +5–15% FPS.");
+        }
+
+        if (profile.IsRefreshRateSuboptimal)
+        {
+            list.Add($"Màn hình đang chạy {profile.CurrentRefreshHz} Hz (hỗ trợ tối đa {profile.MaxSupportedRefreshHz} Hz): vào Settings → System → Display → Advanced display để chuyển lên {profile.MaxSupportedRefreshHz} Hz.");
+        }
+
+        if (gpu?.PcieLinkMismatch == true)
+        {
+            list.Add($"Khe PCIe GPU đang chạy dưới chuẩn ({gpu.PcieLinkSummary}): kiểm tra lại khe PCIe x16 gần CPU hoặc dây riser.");
+        }
+
+        if (!string.IsNullOrEmpty(gpu?.ThrottleReason))
+        {
+            list.Add($"GPU đang bị bóp xung ({gpu.ThrottleReason}): kiểm tra nhiệt độ/quạt tản nhiệt hoặc cấu hình Power Limit / Undervolt.");
+        }
+
+        return list;
     }
 
     private T Safe<T>(Func<T> func, T fallback)
@@ -351,7 +399,48 @@ public static class DiagnosticComparer
             after is null ? "—" : TelemetryFormat.FormatGpu(after.Gpu, after.GpuNote),
             MetricDirection.Neutral,
             after is null ? MetricVerdict.Unchanged : EvaluateText(TelemetryFormat.FormatGpu(before.Gpu, before.GpuNote), TelemetryFormat.FormatGpu(after.Gpu, after.GpuNote)),
-            "Đo bằng nvidia-smi của driver NVIDIA. Ngoài game GPU rảnh nên nhiệt độ/xung thấp — muốn xem trong game hãy bật MSI Afterburner."));
+            BuildGpuTelemetryDetail(after ?? before)));
+
+        if (before.RamDimmCount > 0 || before.RamConfiguredMhz > 0)
+        {
+            string FmtRamHw(DiagnosticSnapshot s)
+            {
+                var ch = s.RamDimmCount == 1 ? "1 thanh (Single-Channel ⚠)" : s.RamDimmCount > 1 ? $"{s.RamDimmCount} thanh" : string.Empty;
+                var mhz = s.RamConfiguredMhz > 0
+                    ? (s.IsRamBelowRatedSpeed ? $"{s.RamConfiguredMhz}/{s.RamMaxSpeedMhz} MHz (XMP tắt ⚠)" : $"{s.RamConfiguredMhz} MHz")
+                    : string.Empty;
+                return string.Join(" · ", new[] { ch, mhz }.Where(x => !string.IsNullOrEmpty(x)));
+            }
+
+            rows.Add(new DiagnosticComparisonRow(
+                "ramhw",
+                "RAM Bus & Kênh (BIOS)",
+                FmtRamHw(before),
+                after is null ? "—" : FmtRamHw(after),
+                MetricDirection.Neutral,
+                MetricVerdict.Unchanged,
+                (after ?? before).IsLikelySingleChannel || (after ?? before).IsRamBelowRatedSpeed
+                    ? "Vào BIOS bật XMP/EXPO hoặc dùng 2 thanh RAM cùng bus để mở khóa băng thông."
+                    : null));
+        }
+
+        if (before.CurrentRefreshHz > 0)
+        {
+            string FmtHz(DiagnosticSnapshot s) => s.IsRefreshRateSuboptimal
+                ? $"{s.CurrentRefreshHz} Hz (hỗ trợ {s.MaxSupportedRefreshHz} Hz ⚠)"
+                : $"{s.CurrentRefreshHz} Hz";
+
+            rows.Add(new DiagnosticComparisonRow(
+                "display",
+                "Tần số quét màn hình",
+                FmtHz(before),
+                after is null ? "—" : FmtHz(after),
+                MetricDirection.HigherIsBetter,
+                after is null ? MetricVerdict.Unchanged : EvaluateNumeric(before.CurrentRefreshHz, after.CurrentRefreshHz, MetricDirection.HigherIsBetter, tolerance: 1),
+                (after ?? before).IsRefreshRateSuboptimal
+                    ? $"Đổi lên {(after ?? before).MaxSupportedRefreshHz} Hz trong Windows Settings → Display → Advanced display."
+                    : null));
+        }
 
         rows.Add(new DiagnosticComparisonRow(
             "free",
@@ -435,6 +524,34 @@ public static class DiagnosticComparer
         }
 
         return rows;
+    }
+
+    private static string BuildGpuTelemetryDetail(DiagnosticSnapshot s)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrEmpty(s.PcieLinkSummary))
+        {
+            parts.Add(s.PcieLinkMismatch ? $"⚠ {s.PcieLinkSummary}" : s.PcieLinkSummary);
+        }
+
+        if (s.GpuUtilizationPct is not null)
+        {
+            parts.Add($"Tải GPU: {s.GpuUtilizationPct:0}%");
+        }
+
+        if (s.GpuVramUsedMb is not null)
+        {
+            parts.Add($"VRAM dùng: {s.GpuVramUsedMb / 1024.0:0.00} GB");
+        }
+
+        if (!string.IsNullOrEmpty(s.GpuThrottleReason))
+        {
+            parts.Add($"⚠ Bóp xung: {s.GpuThrottleReason}");
+        }
+
+        return parts.Count > 0
+            ? string.Join(" · ", parts)
+            : "Đo bằng nvidia-smi của driver NVIDIA. Ngoài game GPU rảnh nên nhiệt độ/xung thấp — muốn xem trong game hãy bật MSI Afterburner.";
     }
 }
 

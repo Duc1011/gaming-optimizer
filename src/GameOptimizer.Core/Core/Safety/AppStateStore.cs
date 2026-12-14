@@ -74,6 +74,18 @@ public sealed class AppState
 
     public bool EnableMeasuredBackgroundThrottle { get; set; } = true;
 
+    /// <summary>Pin foreground game to P-Cores / V-Cache CCD and push hogs to E-Cores / secondary CCD.</summary>
+    public bool EnableCpuSetPinning { get; set; } = true;
+
+    /// <summary>Opt-in AC-only 0.5 ms timer resolution while Gaming Boost is active.</summary>
+    public bool EnableTimerResolution { get; set; }
+
+    /// <summary>Opt-in threshold-gated Standby List auto-purge while Gaming Boost is active.</summary>
+    public bool EnableAutoStandbyPurge { get; set; }
+
+    /// <summary>Opt-in pause of WSearch during active gameplay (auto-resumes on game exit / Boost stop).</summary>
+    public bool EnableServicePause { get; set; }
+
     /// <summary>Closing the window (X) hides the app in the tray so Gaming Boost keeps running; "Thoát hẳn" quits.</summary>
     public bool CloseToTray { get; set; } = true;
 

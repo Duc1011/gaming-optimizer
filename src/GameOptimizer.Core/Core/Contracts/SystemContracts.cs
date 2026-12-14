@@ -147,6 +147,24 @@ public interface IProcessBoostService
     /// <param name="enabled">true = EcoQoS ON (throttle), false = EcoQoS OFF (exempt game), null = OS default.</param>
     /// <param name="expectedIdentity">The expected process creation time, to reject reused PIDs.</param>
     bool SetEcoQos(int processId, bool? enabled, long expectedIdentity);
+
+    /// <summary>Queries Intel Hybrid P/E-core or AMD Dual-CCD CPU Set IDs for process pinning.</summary>
+    CpuSetTopology? GetCpuSetTopology() => null;
+
+    /// <summary>Pins a process to the given CPU Set IDs, or clears pinning when cpuSetIds is null/empty.</summary>
+    bool SetProcessDefaultCpuSets(int processId, uint[]? cpuSetIds, long expectedIdentity) => false;
+
+    /// <summary>Reads ProcessIoPriority (0 = VeryLow, 1 = Low, 2 = Normal).</summary>
+    int? GetIoPriority(int processId) => null;
+
+    /// <summary>Sets ProcessIoPriority (0 = VeryLow, 2 = Normal) via NtSetInformationProcess.</summary>
+    bool SetIoPriority(int processId, int ioPriority, long expectedIdentity) => false;
+
+    /// <summary>Reads ProcessPagePriority (1 = VeryLow .. 5 = Normal).</summary>
+    int? GetPagePriority(int processId) => null;
+
+    /// <summary>Sets ProcessPagePriority (1 = VeryLow .. 5 = Normal) via NtSetInformationProcess.</summary>
+    bool SetPagePriority(int processId, int pagePriority, long expectedIdentity) => false;
 }
 
 /// <summary>
@@ -206,8 +224,82 @@ public interface IAfterburnerController
 
     bool Start(string afterburnerExe, out string error);
 
+    /// <summary>Applies a saved MSI Afterburner profile (1..5) via MSIAfterburner.exe -Profile{n}.</summary>
+    bool ApplyProfile(string afterburnerExe, int profileNumber, out string error)
+    {
+        error = "Không hỗ trợ chuyển profile Afterburner.";
+        return false;
+    }
+
     /// <summary>Closes Afterburner and RTSS (graceful first, then forced). Returns how many processes were closed.</summary>
     int Stop(out string error);
+}
+
+public enum WindowsServiceStartType : uint
+{
+    Boot = 0,
+    System = 1,
+    Automatic = 2,
+    Manual = 3,
+    Disabled = 4,
+}
+
+/// <summary>Native Win32 Service Control Manager operations (never touches anti-cheat or core Windows Update).</summary>
+public interface IWindowsServiceController
+{
+    bool Exists(string serviceName);
+
+    WindowsServiceStartType? GetStartType(string serviceName);
+
+    bool SetStartType(string serviceName, WindowsServiceStartType startType);
+
+    bool IsRunning(string serviceName);
+
+    bool Stop(string serviceName, TimeSpan? timeout = null);
+
+    bool Start(string serviceName, TimeSpan? timeout = null);
+}
+
+/// <summary>Safe Windows Scheduled Task query &amp; enable/disable operations.</summary>
+public interface IScheduledTaskService
+{
+    bool? IsEnabled(string taskPath);
+
+    bool SetEnabled(string taskPath, bool enabled);
+}
+
+/// <summary>Local Security Authority privilege operations (e.g., SeLockMemoryPrivilege for Large Pages).</summary>
+public interface ILsaPrivilegeService
+{
+    bool HasPrivilege(string privilegeName);
+
+    bool GrantPrivilege(string privilegeName);
+
+    bool RevokePrivilege(string privilegeName);
+}
+
+/// <summary>Allowlisted system commands (bcdedit, Defender folder exclusions, per-game CFG, MMAgent compression).</summary>
+public interface ISystemCommandService
+{
+    string? ReadBcdValue(string key);
+
+    bool SetBcdValue(string key, string value);
+
+    bool DeleteBcdValue(string key);
+
+    IReadOnlyList<string> GetDefenderExclusions();
+
+    bool AddDefenderExclusion(string folderPath);
+
+    bool RemoveDefenderExclusion(string folderPath);
+
+    bool? GetProcessCfgDisabled(string executableName);
+
+    bool SetProcessCfgDisabled(string executableName, bool disabled);
+
+    bool? GetMemoryCompressionEnabled();
+
+    bool SetMemoryCompressionEnabled(bool enabled);
 }
 
 public interface ICommandRunner

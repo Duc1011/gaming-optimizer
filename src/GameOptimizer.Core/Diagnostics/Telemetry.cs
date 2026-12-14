@@ -8,7 +8,10 @@ namespace GameOptimizer.Diagnostics;
 /// <summary>Pure parsing / formatting for CPU and GPU telemetry (no Windows calls, unit-tested).</summary>
 public static class TelemetryFormat
 {
-    /// <summary>Parses the first GPU line of nvidia-smi csv output, e.g. "61, 1530, 42.17" or "45, 210, [N/A]".</summary>
+    /// <summary>
+    /// Parses the first GPU line of nvidia-smi csv output. Supports both the legacy 3-column format
+    /// ("61, 1530, 42.17") and the extended 11-column format including throttle reason, PCIe link, utilization and VRAM.
+    /// </summary>
     public static GpuTelemetry? ParseNvidiaSmi(string? output)
     {
         var line = output?.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
@@ -26,8 +29,95 @@ public static class TelemetryFormat
         static double? Num(string s) =>
             double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) ? v : null;
 
-        var telemetry = new GpuTelemetry(Num(parts[0]), Num(parts[1]), Num(parts[2]));
+        static int? IntNum(string s) =>
+            int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : null;
+
+        var temp = Num(parts[0]);
+        var clock = Num(parts[1]);
+        var power = Num(parts[2]);
+
+        string? throttleReason = null;
+        string? pcieSummary = null;
+        var pcieMismatch = false;
+        double? utilPct = null;
+        double? vramUsed = null;
+        double? vramTotal = null;
+
+        if (parts.Length >= 4)
+        {
+            throttleReason = DecodeThrottleReasons(parts[3]);
+        }
+
+        if (parts.Length >= 9)
+        {
+            utilPct = Num(parts[8]);
+        }
+
+        if (parts.Length >= 8)
+        {
+            var curGen = IntNum(parts[4]);
+            var maxGen = IntNum(parts[5]);
+            var curWidth = IntNum(parts[6]);
+            var maxWidth = IntNum(parts[7]);
+            if (curGen is > 0 && maxGen is > 0 && curWidth is > 0 && maxWidth is > 0)
+            {
+                pcieSummary = $"PCIe Gen{curGen} x{curWidth} (tối đa Gen{maxGen} x{maxWidth})";
+                // Width mismatch is always real (wrong slot / riser); Gen drops at idle via ASPM so only flag under load.
+                pcieMismatch = curWidth < maxWidth || (utilPct is >= 50 && curGen < maxGen);
+            }
+        }
+
+        if (parts.Length >= 11)
+        {
+            vramUsed = Num(parts[9]);
+            vramTotal = Num(parts[10]);
+        }
+
+        var telemetry = new GpuTelemetry(temp, clock, power, throttleReason, pcieSummary, pcieMismatch, utilPct, vramUsed, vramTotal);
         return telemetry.TemperatureC is null && telemetry.GraphicsClockMhz is null && telemetry.PowerWatts is null ? null : telemetry;
+    }
+
+    /// <summary>Decodes NVML clocks_throttle_reasons.active hex bitmask into actionable Vietnamese throttle reasons.</summary>
+    public static string? DecodeThrottleReasons(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var s = raw.Trim();
+        if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            s = s[2..];
+        }
+
+        if (!ulong.TryParse(s, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var mask))
+        {
+            return null;
+        }
+
+        var reasons = new List<string>();
+        if ((mask & 0x0000000000000060UL) != 0) // SwThermalSlowdown (0x20) | HwThermalSlowdown (0x40)
+        {
+            reasons.Add("Quá nhiệt (Thermal)");
+        }
+
+        if ((mask & 0x0000000000000004UL) != 0) // SwPowerCap
+        {
+            reasons.Add("Giới hạn điện (Power Cap)");
+        }
+
+        if ((mask & 0x0000000000000080UL) != 0) // HwPowerBrakeSlowdown
+        {
+            reasons.Add("Nguồn cấp yếu (Power Brake)");
+        }
+
+        if ((mask & 0x0000000000000008UL) != 0 && reasons.Count == 0) // HwSlowdown
+        {
+            reasons.Add("Hạ xung phần cứng (HW Slowdown)");
+        }
+
+        return reasons.Count == 0 ? null : string.Join(", ", reasons);
     }
 
     public static string Ghz(double mhz) => (mhz / 1000.0).ToString("0.00", CultureInfo.InvariantCulture) + " GHz";

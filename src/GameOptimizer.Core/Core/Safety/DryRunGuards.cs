@@ -201,3 +201,163 @@ internal sealed class ReadOnlyMachinePolicyService : IMachinePolicyService
 
     public bool Refresh(TimeSpan timeout) => throw new DryRunViolationException("MachinePolicy.Refresh");
 }
+
+public sealed class NullServiceController : IWindowsServiceController
+{
+    public static readonly NullServiceController Instance = new();
+
+    private NullServiceController()
+    {
+    }
+
+    public bool Exists(string serviceName) => false;
+
+    public WindowsServiceStartType? GetStartType(string serviceName) => null;
+
+    public bool SetStartType(string serviceName, WindowsServiceStartType startType) => false;
+
+    public bool IsRunning(string serviceName) => false;
+
+    public bool Stop(string serviceName, TimeSpan? timeout = null) => false;
+
+    public bool Start(string serviceName, TimeSpan? timeout = null) => false;
+}
+
+internal sealed class ReadOnlyServiceController : IWindowsServiceController
+{
+    private readonly IWindowsServiceController _inner;
+
+    public ReadOnlyServiceController(IWindowsServiceController inner) => _inner = inner;
+
+    public bool Exists(string serviceName) => _inner.Exists(serviceName);
+
+    public WindowsServiceStartType? GetStartType(string serviceName) => _inner.GetStartType(serviceName);
+
+    public bool IsRunning(string serviceName) => _inner.IsRunning(serviceName);
+
+    public bool SetStartType(string serviceName, WindowsServiceStartType startType) =>
+        throw new DryRunViolationException($"WindowsService.SetStartType({serviceName}, {startType})");
+
+    public bool Stop(string serviceName, TimeSpan? timeout = null) =>
+        throw new DryRunViolationException($"WindowsService.Stop({serviceName})");
+
+    public bool Start(string serviceName, TimeSpan? timeout = null) =>
+        throw new DryRunViolationException($"WindowsService.Start({serviceName})");
+}
+
+public sealed class NullScheduledTaskService : IScheduledTaskService
+{
+    public static readonly NullScheduledTaskService Instance = new();
+
+    private NullScheduledTaskService()
+    {
+    }
+
+    public bool? IsEnabled(string taskPath) => null;
+
+    public bool SetEnabled(string taskPath, bool enabled) => false;
+}
+
+internal sealed class ReadOnlyScheduledTaskService : IScheduledTaskService
+{
+    private readonly IScheduledTaskService _inner;
+
+    public ReadOnlyScheduledTaskService(IScheduledTaskService inner) => _inner = inner;
+
+    public bool? IsEnabled(string taskPath) => _inner.IsEnabled(taskPath);
+
+    public bool SetEnabled(string taskPath, bool enabled) =>
+        throw new DryRunViolationException($"ScheduledTask.SetEnabled({taskPath}, {enabled})");
+}
+
+public sealed class NullLsaPrivilegeService : ILsaPrivilegeService
+{
+    public static readonly NullLsaPrivilegeService Instance = new();
+
+    private NullLsaPrivilegeService()
+    {
+    }
+
+    public bool HasPrivilege(string privilegeName) => false;
+
+    public bool GrantPrivilege(string privilegeName) => false;
+
+    public bool RevokePrivilege(string privilegeName) => false;
+}
+
+internal sealed class ReadOnlyLsaPrivilegeService : ILsaPrivilegeService
+{
+    private readonly ILsaPrivilegeService _inner;
+
+    public ReadOnlyLsaPrivilegeService(ILsaPrivilegeService inner) => _inner = inner;
+
+    public bool HasPrivilege(string privilegeName) => _inner.HasPrivilege(privilegeName);
+
+    public bool GrantPrivilege(string privilegeName) =>
+        throw new DryRunViolationException($"LsaPrivilege.Grant({privilegeName})");
+
+    public bool RevokePrivilege(string privilegeName) =>
+        throw new DryRunViolationException($"LsaPrivilege.Revoke({privilegeName})");
+}
+
+public sealed class NullSystemCommandService : ISystemCommandService
+{
+    public static readonly NullSystemCommandService Instance = new();
+
+    private NullSystemCommandService()
+    {
+    }
+
+    public string? ReadBcdValue(string key) => null;
+
+    public bool SetBcdValue(string key, string value) => false;
+
+    public bool DeleteBcdValue(string key) => false;
+
+    public IReadOnlyList<string> GetDefenderExclusions() => Array.Empty<string>();
+
+    public bool AddDefenderExclusion(string folderPath) => false;
+
+    public bool RemoveDefenderExclusion(string folderPath) => false;
+
+    public bool? GetProcessCfgDisabled(string executableName) => null;
+
+    public bool SetProcessCfgDisabled(string executableName, bool disabled) => false;
+
+    public bool? GetMemoryCompressionEnabled() => null;
+
+    public bool SetMemoryCompressionEnabled(bool enabled) => false;
+}
+
+internal sealed class ReadOnlySystemCommandService : ISystemCommandService
+{
+    private readonly ISystemCommandService _inner;
+
+    public ReadOnlySystemCommandService(ISystemCommandService inner) => _inner = inner;
+
+    public string? ReadBcdValue(string key) => _inner.ReadBcdValue(key);
+
+    public IReadOnlyList<string> GetDefenderExclusions() => _inner.GetDefenderExclusions();
+
+    public bool? GetProcessCfgDisabled(string executableName) => _inner.GetProcessCfgDisabled(executableName);
+
+    public bool? GetMemoryCompressionEnabled() => _inner.GetMemoryCompressionEnabled();
+
+    public bool SetBcdValue(string key, string value) =>
+        throw new DryRunViolationException($"SystemCommand.SetBcdValue({key}={value})");
+
+    public bool DeleteBcdValue(string key) =>
+        throw new DryRunViolationException($"SystemCommand.DeleteBcdValue({key})");
+
+    public bool AddDefenderExclusion(string folderPath) =>
+        throw new DryRunViolationException($"SystemCommand.AddDefenderExclusion({folderPath})");
+
+    public bool RemoveDefenderExclusion(string folderPath) =>
+        throw new DryRunViolationException($"SystemCommand.RemoveDefenderExclusion({folderPath})");
+
+    public bool SetProcessCfgDisabled(string executableName, bool disabled) =>
+        throw new DryRunViolationException($"SystemCommand.SetProcessCfgDisabled({executableName}, {disabled})");
+
+    public bool SetMemoryCompressionEnabled(bool enabled) =>
+        throw new DryRunViolationException($"SystemCommand.SetMemoryCompressionEnabled({enabled})");
+}

@@ -1166,6 +1166,529 @@ public sealed class PcieAspmTweak : PowerSettingTweakBase
     };
 }
 
+/// <summary>
+/// Applies NVIDIA Base Profile performance settings via NVAPI DRS:
+/// Texture Filtering Quality = High Performance (0x14), Anisotropic Sample Opt = On,
+/// Trilinear Opt = On, Negative LOD Bias = Clamp, Threaded Opt = On, Low Latency Mode = On (1),
+/// and CUDA Force P2 State = Off (0). Full per-setting snapshot &amp; revert.
+/// </summary>
+public sealed class NvidiaDrsPerfTweak : TweakBase
+{
+    public const string TweakId = "gpu.nvdrs.perf";
+
+    internal sealed record DrsTarget(uint SettingId, uint Desired, string SnapshotKey, string Label, string DesiredLabel);
+
+    internal static readonly IReadOnlyList<DrsTarget> Targets = new DrsTarget[]
+    {
+        new(NvApiConstants.QualityEnhancementsId, NvApiConstants.QualityEnhancementsHighPerformance, "QualityEnhancements", "Texture Filtering - Quality", "High Performance (0x14)"),
+        new(NvApiConstants.TexFilterAnisoOpts2Id, 1u, "AnisoOpts2", "Anisotropic Sample Optimization", "On (1)"),
+        new(NvApiConstants.TexFilterTrilinearOptId, 1u, "TrilinearOpt", "Trilinear Optimization", "On (1)"),
+        new(NvApiConstants.TexFilterNoNegLodBiasId, 1u, "NoNegLodBias", "Negative LOD Bias", "Clamp (1)"),
+        new(NvApiConstants.OglThreadControlId, 1u, "OglThreadControl", "Threaded Optimization", "On (1)"),
+        new(NvApiConstants.PreRenderLimitId, 1u, "PreRenderLimit", "Low Latency Mode", "On (1)"),
+        new(NvApiConstants.CudaForceP2StateId, 0u, "CudaForceP2", "CUDA - Force P2 State", "Off (0)"),
+    };
+
+    public NvidiaDrsPerfTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.CustomOnly, requiresReboot: false)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) =>
+        profile.PrimaryGpu is { IsIntegrated: false, Vendor: GpuVendor.Nvidia }
+            ? Ok()
+            : No("Chỉ áp dụng cho GPU rời NVIDIA (qua NVAPI DRS).");
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return new TweakState(false, "NVAPI không khả dụng (không có driver NVIDIA)");
+        }
+
+        var matched = Targets.Count(t => nv.GetBaseProfileDword(t.SettingId) == t.Desired);
+        return matched == Targets.Count
+            ? new TweakState(true, $"NVIDIA DRS hiệu năng cao ({matched}/{Targets.Count})")
+            : new TweakState(false, $"{matched}/{Targets.Count} thiết lập NVIDIA DRS đã khớp");
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return snapshot;
+        }
+
+        snapshot.Data["Captured"] = "1";
+        foreach (var target in Targets)
+        {
+            var current = nv.GetBaseProfileDword(target.SettingId);
+            if (current is not null)
+            {
+                snapshot.Data[target.SnapshotKey] = current.Value.ToString(CultureInfo.InvariantCulture);
+            }
+        }
+
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return Result(TweakOutcome.Skipped, "NVAPI không khả dụng — bỏ qua tối ưu NVIDIA DRS.");
+        }
+
+        var pending = new List<DrsTarget>();
+        var changes = new List<PlannedChange>();
+        foreach (var target in Targets)
+        {
+            var current = nv.GetBaseProfileDword(target.SettingId);
+            if (current == target.Desired)
+            {
+                continue;
+            }
+
+            pending.Add(target);
+            changes.Add(new PlannedChange(
+                $"NVAPI › {target.Label}",
+                current is null ? "(mặc định driver)" : $"0x{current.Value:X}",
+                target.DesiredLabel));
+        }
+
+        if (pending.Count == 0)
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "Tất cả 7 thiết lập NVIDIA DRS hiệu năng cao đã tối ưu.");
+        }
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, $"Sẽ áp dụng {pending.Count} thiết lập NVIDIA DRS hiệu năng cao.", changes);
+        }
+
+        var ok = true;
+        foreach (var target in pending)
+        {
+            ok &= nv.SetBaseProfileDword(target.SettingId, target.Desired);
+        }
+
+        return ok
+            ? Result(TweakOutcome.Applied, $"Đã áp dụng {pending.Count} thiết lập NVIDIA DRS hiệu năng cao.", changes)
+            : Result(TweakOutcome.Failed, "NVAPI không ghi được một phần thiết lập hiệu năng cao.", changes);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return Result(TweakOutcome.Failed, "NVAPI không khả dụng để khôi phục NVIDIA DRS.");
+        }
+
+        var ok = true;
+        foreach (var target in Targets)
+        {
+            if (snapshot.Data.TryGetValue(target.SnapshotKey, out var text)
+                && uint.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var prev))
+            {
+                ok &= nv.SetBaseProfileDword(target.SettingId, prev);
+            }
+            else
+            {
+                ok &= nv.RestoreBaseProfileDefault(target.SettingId);
+            }
+        }
+
+        return ok
+            ? Reverted("Đã khôi phục toàn bộ thiết lập NVIDIA DRS về giá trị gốc.")
+            : Result(TweakOutcome.Failed, "Không khôi phục được toàn bộ thiết lập NVIDIA DRS.");
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+}
+
+/// <summary>
+/// Enables NVIDIA Resizable BAR per game via NVAPI DRS Game Profiles
+/// (rBAR Feature = 1, Options = 1, Size Limit = 1 GB) for user-selected executables.
+/// </summary>
+public sealed class NvidiaPerGameReBarTweak : TweakBase
+{
+    public const string TweakId = "gpu.nvdrs.rbar";
+
+    private static readonly (uint SettingId, uint Desired, string Label)[] ReBarSettings =
+    {
+        (NvApiConstants.ReBarEnableId, 1u, "rBAR - Feature"),
+        (NvApiConstants.ReBarOptionsId, 1u, "rBAR - Options"),
+        (NvApiConstants.ReBarSizeLimitId, NvApiConstants.ReBarSizeLimit1Gb, "rBAR - Size Limit"),
+    };
+
+    public NvidiaPerGameReBarTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Moderate, PresetLevel.CustomOnly, requiresReboot: false)
+    {
+    }
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) =>
+        profile.PrimaryGpu is { IsIntegrated: false, Vendor: GpuVendor.Nvidia }
+            ? Ok()
+            : No("Chỉ áp dụng cho GPU rời NVIDIA (qua NVAPI DRS).");
+
+    private static IReadOnlyList<string> ResolveExePaths(TweakContext context) =>
+        context.Options.GameExecutablePaths
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Select(p => p.Trim().Trim('"'))
+            .Where(p => p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    public override TweakState GetCurrentState(TweakContext context)
+    {
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return new TweakState(false, "NVAPI không khả dụng");
+        }
+
+        var exes = ResolveExePaths(context);
+        if (exes.Count == 0)
+        {
+            return new TweakState(false, "Chưa chọn file game (.exe) nào trong danh sách Game");
+        }
+
+        var profiledGames = 0;
+        var optimalGames = 0;
+        foreach (var exe in exes)
+        {
+            var probe = nv.ReadGameProfileDword(exe, NvApiConstants.ReBarEnableId);
+            if (probe is null)
+            {
+                continue;
+            }
+
+            profiledGames++;
+            var allSet = ReBarSettings.All(s => nv.ReadGameProfileDword(exe, s.SettingId)?.Value == s.Desired);
+            if (allSet)
+            {
+                optimalGames++;
+            }
+        }
+
+        if (profiledGames == 0)
+        {
+            return new TweakState(false, "Các game đã chọn chưa có hồ sơ riêng trong NVIDIA Driver");
+        }
+
+        return optimalGames == profiledGames
+            ? new TweakState(true, $"Đã bật ReBAR cho {optimalGames}/{profiledGames} game có hồ sơ NVIDIA")
+            : new TweakState(false, $"{optimalGames}/{profiledGames} game đã bật ReBAR");
+    }
+
+    public override TweakSnapshot? CaptureSnapshot(TweakContext context)
+    {
+        var snapshot = NewSnapshot();
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return snapshot;
+        }
+
+        var idx = 0;
+        foreach (var exe in ResolveExePaths(context))
+        {
+            foreach (var (settingId, _, _) in ReBarSettings)
+            {
+                var current = nv.ReadGameProfileDword(exe, settingId);
+                if (current is null)
+                {
+                    continue;
+                }
+
+                snapshot.Data[$"E{idx}.Exe"] = exe;
+                snapshot.Data[$"E{idx}.Id"] = settingId.ToString(CultureInfo.InvariantCulture);
+                snapshot.Data[$"E{idx}.Profile"] = current.ProfileName;
+                snapshot.Data[$"E{idx}.Apps"] = current.Applications;
+                if (current.LocalOverride is not null)
+                {
+                    snapshot.Data[$"E{idx}.Local"] = current.LocalOverride.Value.ToString(CultureInfo.InvariantCulture);
+                }
+
+                idx++;
+            }
+        }
+
+        snapshot.Data["Count"] = idx.ToString(CultureInfo.InvariantCulture);
+        return snapshot;
+    }
+
+    public override TweakResult Apply(TweakContext context, bool dryRun)
+    {
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return Result(TweakOutcome.Skipped, "NVAPI không khả dụng — bỏ qua Resizable BAR theo game.");
+        }
+
+        var exes = ResolveExePaths(context);
+        if (exes.Count == 0)
+        {
+            return Result(TweakOutcome.Skipped, "Chưa chọn file game (.exe) nào trong danh sách Game — bỏ qua.");
+        }
+
+        var matchedProfiles = 0;
+        var pending = new List<(string Exe, uint SettingId, uint Desired, NvidiaGameProfileDword Observed, string Label)>();
+        var changes = new List<PlannedChange>();
+
+        foreach (var exe in exes)
+        {
+            var gameName = Path.GetFileName(exe);
+            foreach (var (settingId, desired, label) in ReBarSettings)
+            {
+                var current = nv.ReadGameProfileDword(exe, settingId);
+                if (current is null)
+                {
+                    continue;
+                }
+
+                matchedProfiles++;
+                if (current.Value == desired)
+                {
+                    continue;
+                }
+
+                pending.Add((exe, settingId, desired, current, label));
+                changes.Add(new PlannedChange(
+                    $"NVAPI [{gameName}] › {label}",
+                    current.Value is null ? "(mặc định)" : $"0x{current.Value.Value:X}",
+                    $"0x{desired:X}"));
+            }
+        }
+
+        if (matchedProfiles == 0)
+        {
+            return Result(TweakOutcome.Skipped, "Các game đã chọn chưa có hồ sơ riêng trong NVIDIA Driver — bỏ qua.");
+        }
+
+        if (pending.Count == 0)
+        {
+            return Result(TweakOutcome.AlreadyOptimal, "Tất cả game đã chọn đã bật Resizable BAR.");
+        }
+
+        if (dryRun)
+        {
+            return Result(TweakOutcome.WouldApply, $"Sẽ bật Resizable BAR ({pending.Count} giá trị DRS).", changes);
+        }
+
+        var ok = true;
+        foreach (var (exe, settingId, desired, observed, _) in pending)
+        {
+            ok &= nv.WriteGameProfileDword(exe, settingId, observed, desired);
+        }
+
+        return ok
+            ? Result(TweakOutcome.Applied, $"Đã bật Resizable BAR ({pending.Count} giá trị DRS).", changes)
+            : Result(TweakOutcome.Failed, "NVAPI không ghi được một phần thiết lập Resizable BAR.", changes);
+    }
+
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
+    {
+        if (!snapshot.Data.TryGetValue("Count", out var countText)
+            || !int.TryParse(countText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var count)
+            || count == 0)
+        {
+            return Reverted("Không có thiết lập Resizable BAR nào để khôi phục.");
+        }
+
+        var nv = context.Services.NvApi;
+        if (!nv.IsAvailable)
+        {
+            return Result(TweakOutcome.Failed, "NVAPI không khả dụng để khôi phục Resizable BAR.");
+        }
+
+        var ok = true;
+        for (var i = 0; i < count; i++)
+        {
+            if (!snapshot.Data.TryGetValue($"E{i}.Exe", out var exe)
+                || !snapshot.Data.TryGetValue($"E{i}.Id", out var idText)
+                || !uint.TryParse(idText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var settingId)
+                || !snapshot.Data.TryGetValue($"E{i}.Profile", out var profileName)
+                || !snapshot.Data.TryGetValue($"E{i}.Apps", out var apps))
+            {
+                continue;
+            }
+
+            uint? origLocal = snapshot.Data.TryGetValue($"E{i}.Local", out var localText)
+                && uint.TryParse(localText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+                ? parsed
+                : null;
+
+            var current = nv.ReadGameProfileDword(exe, settingId);
+            if (current is null || current.ProfileName != profileName || current.Applications != apps)
+            {
+                ok = false;
+                continue;
+            }
+
+            if (current.LocalOverride != origLocal)
+            {
+                ok &= nv.WriteGameProfileDword(exe, settingId, current, origLocal);
+            }
+        }
+
+        return ok
+            ? Reverted("Đã khôi phục Resizable BAR theo game về nguyên trạng.")
+            : Result(TweakOutcome.Failed, "Không khôi phục được toàn bộ thiết lập Resizable BAR.");
+    }
+
+    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+}
+
+/// <summary>
+/// Enables AMD KMD internal large page allocation (KMD_EnableInternalLargePage = 2) on active
+/// discrete AMD Radeon adapters (Desktop + AC only) to reduce GPU page-table overhead.
+/// </summary>
+public sealed class AmdLargePageTweak : RegistryTweakBase
+{
+    public const string TweakId = "gpu.amdlargepage";
+
+    public AmdLargePageTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.Competitive, requiresReboot: true)
+    {
+    }
+
+    protected override string NoTargetsMessage => "Không tìm thấy khóa driver GPU rời AMD trong Display Adapter Class.";
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile)
+    {
+        if (!profile.Gpus.Any(g => !g.IsIntegrated && g.Vendor == GpuVendor.Amd))
+        {
+            return No("Chỉ áp dụng cho GPU rời AMD Radeon.");
+        }
+
+        if (profile.IsLaptop)
+        {
+            return No("Chỉ áp dụng trên máy bàn cắm điện (Desktop AC).");
+        }
+
+        if (profile.OnBattery)
+        {
+            return No("Đang chạy pin — giữ nguyên cấu hình bộ nhớ GPU AMD.");
+        }
+
+        return Ok();
+    }
+
+    protected override IReadOnlyList<RegistryTarget> GetTargets(TweakContext context)
+    {
+        var targets = new List<RegistryTarget>();
+        foreach (var adapterKey in DisplayAdapterHelper.FindAmdDiscreteSubKeys(context.Services.Registry, context.Profile))
+        {
+            targets.Add(new RegistryTarget(
+                RegHive.LocalMachine,
+                adapterKey,
+                RegistryPaths.KmdEnableInternalLargePage,
+                RegValue.DWord(2),
+                CreateKeyIfMissing: false));
+        }
+
+        return targets;
+    }
+}
+
+/// <summary>
+/// Pins discrete GPU MSI-X interrupts away from Core 0 via Interrupt Management\Affinity Policy
+/// (DevicePolicy = 4 IrqPolicySpecifiedProcessors + single-core KAFFINITY AssignmentSetOverride).
+/// Strictly requires Desktop + >= 6 physical cores + GPU already using MSI Mode (MSISupported == 1).
+/// </summary>
+public sealed class GpuIrqAffinityTweak : RegistryTweakBase
+{
+    public const string TweakId = "gpu.irqaffinity";
+    public const long IrqPolicySpecifiedProcessors = 4;
+
+    public GpuIrqAffinityTweak()
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Advanced, PresetLevel.CustomOnly, requiresReboot: true)
+    {
+    }
+
+    protected override string NoTargetsMessage => "GPU rời chưa bật MSI Mode (MSISupported = 1) — hãy bật MSI Mode trước khi ghim IRQ.";
+
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile)
+    {
+        if (profile.IsLaptop)
+        {
+            return No("Chỉ khuyến nghị trên máy bàn (Desktop).");
+        }
+
+        if (profile.Cpu.Cores < 6)
+        {
+            return No("Cần tối thiểu 6 nhân vật lý để ghim riêng ngắt MSI-X GPU khỏi Core 0.");
+        }
+
+        var gpu = profile.Gpus.FirstOrDefault(g => !g.IsIntegrated);
+        if (gpu is null || !IsPci(gpu.PnpDeviceId))
+        {
+            return No("Không tìm thấy GPU rời kết nối PCIe.");
+        }
+
+        return Ok();
+    }
+
+    /// <summary>
+    /// Picks a single non-Core-0 logical CPU bit for GPU IRQ steering:
+    /// - AMD Dual-CCD X3D: first core of CCD1 (non-V-Cache CCD) so IRQs stay off the gaming V-Cache CCD.
+    /// - Intel Hybrid: logical CPU 2 (second P-Core, avoiding Core 0 and avoiding E-Cores).
+    /// - Standard multi-core: logical CPU 2 (physical Core 1/2, off Core 0).
+    /// </summary>
+    public static int SelectTargetLogicalCpu(CpuInfo cpu)
+    {
+        var threads = Math.Clamp(Math.Max(cpu.Threads, cpu.Cores), 2, 64);
+        if (cpu.IsDualCcdX3D && threads >= 16)
+        {
+            return Math.Min(threads / 2, 62);
+        }
+
+        if (cpu.IsHybrid)
+        {
+            return 2;
+        }
+
+        return threads >= 6 ? Math.Min(4, threads - 1) : 2;
+    }
+
+    public static byte[] ComputeAffinityMask(CpuInfo cpu) =>
+        BitConverter.GetBytes(1UL << SelectTargetLogicalCpu(cpu));
+
+    private static bool IsPci(string pnp) =>
+        pnp.StartsWith(@"PCI\", StringComparison.OrdinalIgnoreCase) && !pnp.Contains("..", StringComparison.Ordinal);
+
+    protected override IReadOnlyList<RegistryTarget> GetTargets(TweakContext context)
+    {
+        var gpu = context.Profile.Gpus.FirstOrDefault(g => !g.IsIntegrated);
+        if (gpu is null || !IsPci(gpu.PnpDeviceId))
+        {
+            return Array.Empty<RegistryTarget>();
+        }
+
+        var registry = context.Services.Registry;
+        var msiPath = $@"{RegistryPaths.EnumRoot}\{gpu.PnpDeviceId}\{RegistryPaths.MsiPropertiesSubKey}";
+        var msiEnabled = registry.GetValue(RegHive.LocalMachine, msiPath, RegistryPaths.MsiSupported)?.AsNumber == 1;
+        if (!msiEnabled)
+        {
+            return Array.Empty<RegistryTarget>();
+        }
+
+        var affinityPath = $@"{RegistryPaths.EnumRoot}\{gpu.PnpDeviceId}\{RegistryPaths.InterruptAffinityPolicy}";
+        var mask = ComputeAffinityMask(context.Profile.Cpu);
+        return new[]
+        {
+            new RegistryTarget(RegHive.LocalMachine, affinityPath, RegistryPaths.DevicePolicy, RegValue.DWord(IrqPolicySpecifiedProcessors), CreateKeyIfMissing: true),
+            new RegistryTarget(RegHive.LocalMachine, affinityPath, RegistryPaths.AssignmentSetOverride, RegValue.Binary(mask), CreateKeyIfMissing: true),
+        };
+    }
+}
+
 internal static class DirectXSettingsHelper
 {
     public static bool HasFlag(string? raw, string key, string expectedValue)

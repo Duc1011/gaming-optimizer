@@ -74,8 +74,180 @@ public sealed class BoostLifecycleTests
 
         processes.Foreground = new ForegroundProcessInfo(90, "notepad", null, false, 100);
         boost.CheckOnce(now.AddSeconds(9));
+        Assert.Equal(ProcessBoostRules.BelowNormalPriorityClass, processes.Priorities[20], "grace period keeps boost active during brief alt-tab");
+        Assert.Equal("wwm", boost.ForegroundGameName);
+
+        // Once the 8-second FocusLossGracePeriod expires, background hogs are restored and focus clears.
+        boost.CheckOnce(now.AddSeconds(18));
         Assert.Equal(ProcessBoostRules.NormalPriorityClass, processes.Priorities[20]);
         Assert.Equal<string?>(null, boost.ForegroundGameName);
+    }
+
+    [Test]
+    public void CpuSetPinning_PinsGameToPrimaryAndHogToSecondary_AndClearsOnStop()
+    {
+        var processes = CreateProcesses();
+        processes.CpuSetTopology = new CpuSetTopology(
+            PrimaryGameCpuSetIds: new uint[] { 0x100, 0x101, 0x102, 0x103 },
+            SecondaryBackgroundCpuSetIds: new uint[] { 0x110, 0x111 },
+            Description: "Intel Hybrid 8P+8E");
+
+        using var boost = new GamingBoostService(new FakeNative(), NullLogSink.Instance, processes)
+        {
+            EnableProcessBoost = true,
+            EnableCpuSetPinning = true,
+            EnableBackgroundThrottle = true,
+        };
+        var now = DateTime.UtcNow;
+        boost.Start();
+        SampleBusyBrowser(boost, processes, now);
+
+        Assert.True(boost.IsGameCpuSetPinned, "game should be pinned to P-Core CPU Sets");
+        Assert.Equal("256,257,258,259", string.Join(",", processes.DefaultCpuSets[10]!));
+        Assert.Equal("272,273", string.Join(",", processes.DefaultCpuSets[20]!));
+
+        boost.Stop();
+        Assert.False(boost.IsGameCpuSetPinned);
+        Assert.True(processes.DefaultCpuSets[10] is null, "game CPU Sets cleared on Stop");
+        Assert.True(processes.DefaultCpuSets[20] is null, "hog CPU Sets cleared on Stop");
+    }
+
+    [Test]
+    public void IoAndPagePriority_DemotesBusyHogsAndRestoresGameAndHogs()
+    {
+        var processes = CreateProcesses();
+        // Simulate game starting with low I/O & page priority and hog at normal.
+        processes.IoPriorities[10] = ProcessBoostRules.IoPriorityVeryLow;
+        processes.PagePriorities[10] = ProcessBoostRules.PagePriorityVeryLow;
+        processes.IoPriorities[20] = ProcessBoostRules.IoPriorityNormal;
+        processes.PagePriorities[20] = ProcessBoostRules.PagePriorityNormal;
+
+        using var boost = new GamingBoostService(new FakeNative(), NullLogSink.Instance, processes)
+        {
+            EnableProcessBoost = true,
+            EnableBackgroundThrottle = true,
+        };
+        var now = DateTime.UtcNow;
+        boost.Start();
+        SampleBusyBrowser(boost, processes, now);
+
+        Assert.Equal(ProcessBoostRules.IoPriorityNormal, processes.IoPriorities[10], "foreground game I/O raised to Normal");
+        Assert.Equal(ProcessBoostRules.PagePriorityNormal, processes.PagePriorities[10], "foreground game Page priority raised to Normal");
+        Assert.Equal(ProcessBoostRules.IoPriorityVeryLow, processes.IoPriorities[20], "busy hog I/O demoted to VeryLow");
+        Assert.Equal(ProcessBoostRules.PagePriorityVeryLow, processes.PagePriorities[20], "busy hog Page priority demoted to VeryLow");
+
+        boost.Stop();
+        Assert.Equal(ProcessBoostRules.IoPriorityVeryLow, processes.IoPriorities[10], "game I/O restored");
+        Assert.Equal(ProcessBoostRules.PagePriorityVeryLow, processes.PagePriorities[10], "game Page priority restored");
+        Assert.Equal(ProcessBoostRules.IoPriorityNormal, processes.IoPriorities[20], "hog I/O restored");
+        Assert.Equal(ProcessBoostRules.PagePriorityNormal, processes.PagePriorities[20], "hog Page priority restored");
+    }
+
+    [Test]
+    public void OptInTimerResolution_HoldsHalfMsOnAc_ReleasesOnBatteryAndStop()
+    {
+        var native = new FakeNative { CurrentPowerSource = PowerSource.Ac };
+        using var boost = new GamingBoostService(native, NullLogSink.Instance)
+        {
+            EnableTimerResolution = true,
+        };
+
+        var now = DateTime.UtcNow;
+        boost.Start();
+        Assert.True(boost.IsTimerHeld, "AC holds 0.5 ms timer on Start");
+        Assert.True(native.TimerHeld);
+
+        // Switching to battery must immediately release the timer on next check.
+        native.CurrentPowerSource = PowerSource.Battery;
+        boost.CheckOnce(now.AddSeconds(3));
+        Assert.False(boost.IsTimerHeld, "battery releases timer");
+        Assert.False(native.TimerHeld);
+
+        // Plugging AC back in re-acquires timer, and Stop releases it.
+        native.CurrentPowerSource = PowerSource.Ac;
+        boost.CheckOnce(now.AddSeconds(6));
+        Assert.True(boost.IsTimerHeld, "AC re-acquires timer");
+
+        boost.Stop();
+        Assert.False(boost.IsTimerHeld, "Stop releases timer");
+        Assert.False(native.TimerHeld);
+    }
+
+    [Test]
+    public void OptInAutoStandbyPurge_HonorsThresholdAnd30SecondCooldown()
+    {
+        var native = new FakeNative { Memory = new MemoryStatus(16384, 5000, FreeMb: 2048, StandbyMb: 3000) };
+        using var boost = new GamingBoostService(native, NullLogSink.Instance)
+        {
+            EnableAutoStandbyPurge = true,
+        };
+        var now = DateTime.UtcNow;
+        boost.Start();
+
+        // FreeMb >= 1024 → must NOT purge.
+        boost.CheckOnce(now);
+        Assert.Equal(0, native.Purges);
+        Assert.Equal(0, boost.PurgeCount);
+
+        // FreeMb < 1024 && StandbyMb >= 1024 → purges once.
+        native.Memory = new MemoryStatus(16384, 3000, FreeMb: 512, StandbyMb: 2500);
+        boost.CheckOnce(now.AddSeconds(3));
+        Assert.Equal(1, native.Purges);
+        Assert.Equal(1, boost.PurgeCount);
+
+        // Still inside 30s cooldown → skipped even if memory drops again.
+        native.Memory = new MemoryStatus(16384, 3000, FreeMb: 400, StandbyMb: 2000);
+        boost.CheckOnce(now.AddSeconds(20));
+        Assert.Equal(1, native.Purges, "cooldown prevents rapid purges");
+
+        // Past 30s cooldown → purges again.
+        boost.CheckOnce(now.AddSeconds(35));
+        Assert.Equal(2, native.Purges);
+        Assert.Equal(2, boost.PurgeCount);
+    }
+
+    [Test]
+    public void OptInServicePause_StopsWSearchDuringGame_AndResumesOnGraceExpiryAndStop()
+    {
+        var processes = CreateProcesses();
+        var services = new FakeServiceController().Seed("WSearch", GameOptimizer.Core.Contracts.WindowsServiceStartType.Automatic, running: true);
+        using var boost = new GamingBoostService(new FakeNative(), NullLogSink.Instance, processes, services)
+        {
+            EnableServicePause = true,
+        };
+        var now = DateTime.UtcNow;
+        boost.Start();
+
+        boost.CheckOnce(now);
+        Assert.True(boost.IsSearchServicePaused, "WSearch paused during active game");
+        Assert.False(services.IsRunning("WSearch"));
+
+        // Alt-tab for 3s (within 8s grace): WSearch stays paused.
+        processes.Foreground = new ForegroundProcessInfo(90, "notepad", null, false, 100);
+        boost.CheckOnce(now.AddSeconds(3));
+        Assert.True(boost.IsSearchServicePaused, "grace period keeps WSearch paused briefly");
+
+        // Past 8s grace: WSearch resumes automatically.
+        boost.CheckOnce(now.AddSeconds(12));
+        Assert.False(boost.IsSearchServicePaused, "WSearch resumed after grace period");
+        Assert.True(services.IsRunning("WSearch"));
+
+        // Return to game, pause again, then Stop() must also resume WSearch.
+        processes.Foreground = new ForegroundProcessInfo(10, "wwm", null, false, 2048);
+        boost.CheckOnce(now.AddSeconds(15));
+        Assert.True(boost.IsSearchServicePaused);
+        boost.Stop();
+        Assert.False(boost.IsSearchServicePaused);
+        Assert.True(services.IsRunning("WSearch"), "Stop resumes WSearch");
+    }
+
+    [Test]
+    public void ExpandedBackgroundHogs_IncludesDiscordAndShapr3d()
+    {
+        Assert.True(ProcessBoostRules.IsBackgroundHog("discord"), "discord recognized as background hog");
+        Assert.True(ProcessBoostRules.IsBackgroundHog("shapr3d"), "shapr3d recognized as background hog");
+        Assert.True(ProcessBoostRules.IsBackgroundHog("Shapr3D.exe"), "case/extension normalized");
+        Assert.False(ProcessBoostRules.IsBackgroundHog("vgc"), "anti-cheat never treated as hog");
     }
 
     private static void SampleBusyBrowser(GamingBoostService boost, FakeProcessBoost processes, DateTime now)

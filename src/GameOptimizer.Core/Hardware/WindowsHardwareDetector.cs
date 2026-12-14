@@ -44,6 +44,8 @@ public sealed class WindowsHardwareDetector : IHardwareDetector
         var cpu = Safe(DetectCpu, new CpuInfo("Không xác định", CpuVendor.Unknown, 0, Environment.ProcessorCount, false, false, false), "CPU");
         var gpus = Safe(DetectGpus, Array.Empty<GpuInfo>(), "GPU");
         var ram = Safe(() => _native.GetMemoryStatus().TotalMb, 0L, "RAM");
+        var (ramDimms, ramConfiguredMhz, ramMaxMhz) = Safe(DetectRamInfo, (0, 0, 0), "RAM XMP/Channel");
+        var (currentHz, maxHz) = Safe(DetectDisplayRefreshRate, (0, 0), "tần số quét màn hình");
         var disks = Safe(DetectDisks, Array.Empty<DiskInfo>(), "ổ đĩa");
         var (form, power) = Safe(DetectPower, (FormFactor.Desktop, PowerSource.Ac), "nguồn điện");
         var os = Safe(DetectOs, new OsInfo("Windows", string.Empty, Environment.OSVersion.Version.Build), "Windows");
@@ -57,6 +59,11 @@ public sealed class WindowsHardwareDetector : IHardwareDetector
             Cpu = cpu,
             Gpus = gpus,
             RamTotalMb = ram,
+            RamDimmCount = ramDimms,
+            RamConfiguredMhz = ramConfiguredMhz,
+            RamMaxSpeedMhz = ramMaxMhz,
+            CurrentRefreshHz = currentHz,
+            MaxSupportedRefreshHz = maxHz,
             Disks = disks,
             FormFactor = form,
             PowerSource = power,
@@ -309,6 +316,62 @@ public sealed class WindowsHardwareDetector : IHardwareDetector
         return (vbs, hvci);
     }
 
+    private (int Dimms, int ConfiguredMhz, int MaxSpeedMhz) DetectRamInfo()
+    {
+        var rows = Cim.Query(CimV2, "Win32_PhysicalMemory", null, "ConfiguredClockSpeed", "Speed", "DeviceLocator", "BankLabel");
+        if (rows.Count == 0)
+        {
+            return (0, 0, 0);
+        }
+
+        var configured = new List<int>();
+        var rated = new List<int>();
+        foreach (var row in rows)
+        {
+            var cfg = row.Int("ConfiguredClockSpeed");
+            var spd = row.Int("Speed");
+            if (cfg > 0)
+            {
+                configured.Add(cfg);
+            }
+
+            if (spd > 0)
+            {
+                rated.Add(spd);
+            }
+        }
+
+        var configuredMhz = configured.Count > 0 ? configured.Min() : (rated.Count > 0 ? rated.Min() : 0);
+        var maxMhz = rated.Count > 0 ? rated.Max() : configuredMhz;
+        return (rows.Count, configuredMhz, maxMhz);
+    }
+
+    private static (int CurrentHz, int MaxSupportedHz) DetectDisplayRefreshRate()
+    {
+        const int enumCurrentSettings = -1;
+        var current = new DEVMODE { dmSize = (ushort)Marshal.SizeOf<DEVMODE>() };
+        if (!EnumDisplaySettingsW(null, enumCurrentSettings, ref current) || current.dmDisplayFrequency == 0)
+        {
+            return (0, 0);
+        }
+
+        var currentHz = (int)current.dmDisplayFrequency;
+        var maxHz = currentHz;
+        var mode = new DEVMODE { dmSize = (ushort)Marshal.SizeOf<DEVMODE>() };
+        for (var i = 0; EnumDisplaySettingsW(null, i, ref mode); i++)
+        {
+            if (mode.dmPelsWidth == current.dmPelsWidth
+                && mode.dmPelsHeight == current.dmPelsHeight
+                && mode.dmBitsPerPel == current.dmBitsPerPel
+                && (int)mode.dmDisplayFrequency > maxHz)
+            {
+                maxHz = (int)mode.dmDisplayFrequency;
+            }
+        }
+
+        return (currentHz, maxHz);
+    }
+
     private bool DetectGlobalTimerResolution() =>
         _registry.GetValue(RegHive.LocalMachine, RegistryPaths.SessionManagerKernel, RegistryPaths.GlobalTimerResolutionRequests)?.AsNumber == 1;
 
@@ -474,6 +537,46 @@ public sealed class WindowsHardwareDetector : IHardwareDetector
         public int BatteryLifeTime;
         public int BatteryFullLifeTime;
     }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct DEVMODE
+    {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmDeviceName;
+        public ushort dmSpecVersion;
+        public ushort dmDriverVersion;
+        public ushort dmSize;
+        public ushort dmDriverExtra;
+        public uint dmFields;
+        public int dmPositionX;
+        public int dmPositionY;
+        public uint dmDisplayOrientation;
+        public uint dmDisplayFixedOutput;
+        public short dmColor;
+        public short dmDuplex;
+        public short dmYResolution;
+        public short dmTTOption;
+        public short dmCollate;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string dmFormName;
+        public ushort dmLogPixels;
+        public uint dmBitsPerPel;
+        public uint dmPelsWidth;
+        public uint dmPelsHeight;
+        public uint dmDisplayFlags;
+        public uint dmDisplayFrequency;
+        public uint dmICMMethod;
+        public uint dmICMIntent;
+        public uint dmMediaType;
+        public uint dmDitherType;
+        public uint dmReserved1;
+        public uint dmReserved2;
+        public uint dmPanningWidth;
+        public uint dmPanningHeight;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool EnumDisplaySettingsW(string? deviceName, int modeNum, ref DEVMODE devMode);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool GetSystemPowerStatus(ref SYSTEM_POWER_STATUS status);

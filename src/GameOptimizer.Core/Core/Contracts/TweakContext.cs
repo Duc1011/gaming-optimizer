@@ -15,7 +15,11 @@ public sealed class SystemServices
         INativeSystem native,
         bool isReadOnly = false,
         INvApiService? nvApi = null,
-        IMachinePolicyService? machinePolicy = null)
+        IMachinePolicyService? machinePolicy = null,
+        IWindowsServiceController? serviceController = null,
+        IScheduledTaskService? scheduledTasks = null,
+        ILsaPrivilegeService? lsaPrivileges = null,
+        ISystemCommandService? systemCommands = null)
     {
         Registry = registry;
         Power = power;
@@ -23,6 +27,10 @@ public sealed class SystemServices
         Native = native;
         NvApi = nvApi ?? NullNvApiService.Instance;
         MachinePolicy = machinePolicy ?? NullMachinePolicyService.Instance;
+        ServiceController = serviceController ?? NullServiceController.Instance;
+        ScheduledTasks = scheduledTasks ?? NullScheduledTaskService.Instance;
+        LsaPrivileges = lsaPrivileges ?? NullLsaPrivilegeService.Instance;
+        SystemCommands = systemCommands ?? NullSystemCommandService.Instance;
         IsReadOnly = isReadOnly;
     }
 
@@ -39,6 +47,18 @@ public sealed class SystemServices
     /// <summary>Local Group Policy fallback for OS-protected HKLM\Software\Policies values.</summary>
     public IMachinePolicyService MachinePolicy { get; }
 
+    /// <summary>Native Win32 Service Control Manager operations.</summary>
+    public IWindowsServiceController ServiceController { get; }
+
+    /// <summary>Windows Scheduled Tasks query / toggle.</summary>
+    public IScheduledTaskService ScheduledTasks { get; }
+
+    /// <summary>LSA user privilege grants (e.g., SeLockMemoryPrivilege).</summary>
+    public ILsaPrivilegeService LsaPrivileges { get; }
+
+    /// <summary>Allowlisted system commands (bcdedit, Defender exclusions, CFG, MMAgent).</summary>
+    public ISystemCommandService SystemCommands { get; }
+
     /// <summary>True for the Dry-Run view: every write throws <see cref="DryRunViolationException"/>.</summary>
     public bool IsReadOnly { get; }
 
@@ -52,7 +72,11 @@ public sealed class SystemServices
                 new ReadOnlyNativeSystem(Native),
                 isReadOnly: true,
                 nvApi: new ReadOnlyNvApiService(NvApi),
-                machinePolicy: new ReadOnlyMachinePolicyService(MachinePolicy));
+                machinePolicy: new ReadOnlyMachinePolicyService(MachinePolicy),
+                serviceController: new ReadOnlyServiceController(ServiceController),
+                scheduledTasks: new ReadOnlyScheduledTaskService(ScheduledTasks),
+                lsaPrivileges: new ReadOnlyLsaPrivilegeService(LsaPrivileges),
+                systemCommands: new ReadOnlySystemCommandService(SystemCommands));
 }
 
 public sealed class TweakOptions

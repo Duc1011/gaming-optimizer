@@ -86,6 +86,10 @@ public sealed class TestEnvironment : IDisposable
         Network = new FakeNetwork(Registry) { AutoTuning = "disabled", Rss = false };
         Native = new FakeNative();
         NvApi = new FakeNvApi();
+        ServiceController = new FakeServiceController();
+        ScheduledTasks = new FakeScheduledTaskService();
+        LsaPrivileges = new FakeLsaPrivilegeService();
+        SystemCommands = new FakeSystemCommandService();
         RestorePoint = new FakeRestorePoint();
         Log = new MemoryLogSink();
 
@@ -100,7 +104,18 @@ public sealed class TestEnvironment : IDisposable
         Network.MapAdapter(Profile.ActiveNetwork?.IfIndex ?? 12, Profiles.NicId);
 
         MachinePolicy = new FakeMachinePolicy(Registry);
-        Services = new SystemServices(Registry, Power, Network, Native, isReadOnly: false, nvApi: NvApi, machinePolicy: MachinePolicy);
+        Services = new SystemServices(
+            Registry,
+            Power,
+            Network,
+            Native,
+            isReadOnly: false,
+            nvApi: NvApi,
+            machinePolicy: MachinePolicy,
+            serviceController: ServiceController,
+            scheduledTasks: ScheduledTasks,
+            lsaPrivileges: LsaPrivileges,
+            systemCommands: SystemCommands);
         Backup = new JsonBackupStore(BackupDir);
         Catalog = TweakCatalog.CreateDefault();
         Orchestrator = new TweakOrchestrator(Catalog, Services, Backup, Log, RestorePoint);
@@ -126,6 +141,14 @@ public sealed class TestEnvironment : IDisposable
     public FakeNvApi NvApi { get; }
 
     public FakeMachinePolicy MachinePolicy { get; }
+
+    public FakeServiceController ServiceController { get; }
+
+    public FakeScheduledTaskService ScheduledTasks { get; }
+
+    public FakeLsaPrivilegeService LsaPrivileges { get; }
+
+    public FakeSystemCommandService SystemCommands { get; }
 
     public FakeRestorePoint RestorePoint { get; }
 
@@ -200,6 +223,22 @@ public sealed class TestEnvironment : IDisposable
         // GPU declares MSI support (key exists) but it is off; NIC has no MSI key → must not be created.
         Registry.Seed(lm, $@"{RegistryPaths.EnumRoot}\{Profiles.GpuPnp}\{RegistryPaths.MsiPropertiesSubKey}", RegistryPaths.MsiSupported, RegValue.DWord(0));
         Registry.SeedKey(lm, $@"{RegistryPaths.EnumRoot}\{Profiles.NicPnp}\Device Parameters");
+
+        // Windows telemetry/background services & scheduled tasks defaults.
+        ServiceController
+            .Seed("DiagTrack", WindowsServiceStartType.Automatic, running: true)
+            .Seed("WerSvc", WindowsServiceStartType.Manual, running: false)
+            .Seed("PcaSvc", WindowsServiceStartType.Automatic, running: true)
+            .Seed("DusmSvc", WindowsServiceStartType.Automatic, running: true)
+            .Seed("MapsBroker", WindowsServiceStartType.Automatic, running: false)
+            .Seed("NvTelemetryContainer", WindowsServiceStartType.Automatic, running: true)
+            .Seed("SysMain", WindowsServiceStartType.Automatic, running: true)
+            .Seed("WSearch", WindowsServiceStartType.Automatic, running: true);
+
+        foreach (var task in GameOptimizer.Tweaks.SystemOps.ScheduledTasksTweak.TargetTasks)
+        {
+            ScheduledTasks.Seed(task, enabled: true);
+        }
     }
 
     public void Dispose()

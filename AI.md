@@ -29,14 +29,22 @@ AI **BẮT BUỘC** tuân thủ các nguyên tắc sau trong mọi dòng code:
      - **Laptop dùng pin:** Không ép tắt hoàn toàn trạng thái nghỉ CPU hoặc ép công suất tối đa khi không cắm sạc.
      - **AMD X3D / Intel Hybrid (12th–14th+ Gen):** Không can thiệp thô bạo vào Core Parking / Thread Director gây tụt hiệu năng.
      - **HDD:** Không tắt `SysMain` hoặc tối ưu kiểu SSD.
-4. **Danh sách Cấm Tuyệt Đối (Hard Blacklist):**
-   - **KHÔNG** tắt Windows Defender, Windows Firewall, Windows Security, Core Isolation (HVCI), TPM, Secure Boot.
-   - **KHÔNG** tắt hoặc can thiệp dịch vụ Anti-Cheat (Riot Vanguard `vgc`/`vgk`, FACEIT, EasyAntiCheat, BattlEye, Ricochet).
-   - **KHÔNG** tắt Pagefile (Virtual Memory) — dễ gây crash game AAA.
-   - **KHÔNG** xóa/gỡ Xbox Identity, Microsoft Store, Windows Update cốt lõi.
-   - **KHÔNG** ép các lệnh `bcdedit` nguy hiểm (`useplatformclock`, `disabledynamictick` mù quáng, `tscsyncpolicy`) trong chế độ 1 chạm.
-   - **KHÔNG** inject DLL vào tiến trình game, sửa tệp thực thi hoặc tài nguyên game, hay can thiệp bộ nhớ game. Có thể hướng dẫn dùng menu chính thức. Chỉ tự động đổi cấu hình người dùng qua cơ chế được nhà phát hành hoặc hãng driver công bố, có phạm vi theo game, xem trước và khôi phục chính xác.
-   - **KHÔNG** thêm tweak placebo/vô nghĩa (`SecondLevelDataCache`, `IOPageLockLimit`, `AlwaysUnloadDLL`, v.v.).
+4. **Danh sách Cấm Tuyệt Đối (Hard Blacklist) & Phạm vi Nâng cao Opt-In:**
+   - **CẤM TUYỆT ĐỐI (không bao giờ được phép):**
+     - **KHÔNG** tắt hoàn toàn Windows Defender (`DisableRealtimeMonitoring`, `DisableAntiSpyware`) hoặc Windows Firewall (`advfirewall`).
+     - **KHÔNG** tắt hoặc can thiệp dịch vụ Anti-Cheat (Riot Vanguard `vgc`/`vgk`, FACEIT, EasyAntiCheat, BattlEye, Ricochet).
+     - **KHÔNG** tắt Pagefile (Virtual Memory) — dễ gây crash game AAA.
+     - **KHÔNG** xóa/gỡ Xbox Identity, Microsoft Store, Windows Update cốt lõi (`wuauserv`).
+     - **KHÔNG** ép `bcdedit /set useplatformclock true` (HPET làm tụt FPS), `useplatformtick`, `tscsyncpolicy`.
+     - **KHÔNG** đóng gói driver kernel rủi ro như `WinRing0x64.sys` (bị Vanguard/FACEIT/Defender chặn).
+     - **KHÔNG** inject DLL vào tiến trình game (`CreateRemoteThread`, `WriteProcessMemory`, `VirtualAllocEx`, `SetWindowsHookEx`), sửa tệp thực thi hoặc tài nguyên game, hay can thiệp bộ nhớ game. Chỉ tự động đổi cấu hình người dùng qua cơ chế được nhà phát hành hoặc hãng driver công bố, có phạm vi theo game, xem trước và khôi phục chính xác.
+     - **KHÔNG** thêm tweak placebo/vô nghĩa (`SecondLevelDataCache`, `IOPageLockLimit`, `AlwaysUnloadDLL`, v.v.).
+   - **CHO PHÉP DẠNG OPT-IN (`CustomOnly` + `RiskLevel.Advanced` / cảnh báo rõ ràng, tuyệt đối KHÔNG tự bật trong 1-Click Preset, bắt buộc Snapshot ↔ Revert 100%):**
+     - **Ngoại lệ thư mục game Windows Defender (`Add-MpPreference -ExclusionPath`):** Chỉ thêm/gỡ thư mục game & shader cache do người dùng chỉ định, luôn giữ Defender bảo vệ toàn hệ thống.
+     - **Tắt VBS / HVCI (Core Isolation):** Chỉ opt-in thủ công với cảnh báo rõ rủi ro **Anti-Cheat** (FACEIT AC bắt buộc HVCI, Riot Vanguard có thể báo `VAN: RESTRICTION`) và đánh đổi bảo mật.
+     - **Tắt CPU Mitigations (Spectre/Meltdown):** Chỉ opt-in trên CPU đời cũ với cảnh báo bảo mật rõ ràng.
+     - **`bcdedit /set disabledynamictick yes`:** Chỉ opt-in trên Desktop AC (cấm trên Laptop/pin).
+     - **Per-Game CFG (`Set-ProcessMitigation`), Memory Compression (`>=32 GB RAM`), Large Pages (`SeLockMemoryPrivilege`), tắt dịch vụ/tác vụ nền an toàn** (không chạm Anti-Cheat, Windows Update, hay `Xbox*` trên X3D).
 
 ---
 

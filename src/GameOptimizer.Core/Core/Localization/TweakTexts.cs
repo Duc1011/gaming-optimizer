@@ -49,6 +49,16 @@ public static class TweakTexts
             "Cho phép Windows xử lý yêu cầu độ phân giải timer trên toàn hệ thống. Giá trị timer thực tế được hiển thị trong bảng Trước / Sau.",
             @"GlobalTimerResolutionRequests = 1. Cần khởi động lại sau khi đổi."),
 
+        ["cpu.mitigations"] = new(
+            "Tắt CPU Mitigations (Spectre / Meltdown — Nâng cao)",
+            "CẢNH BÁO BẢO MẬT: Tắt bản vá phần mềm Spectre/Meltdown có thể tăng +3–12% Avg & 1% Low FPS trên CPU Intel đời 6–11 hoặc AMD Zen 1–2 (CPU mới hơn chỉ ~0–2%), nhưng giảm lớp bảo vệ chống lỗ hổng thực thi suy đoán. An toàn với Anti-Cheat. Chỉ bật trong chế độ Tùy chỉnh.",
+            @"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management → FeatureSettingsOverride = 3, FeatureSettingsOverrideMask = 3 (DWORD). Cần khởi động lại. Khôi phục: trả về giá trị gốc."),
+
+        ["cpu.dynamictick"] = new(
+            "Tắt Dynamic Tick (Desktop cắm điện — Nâng cao)",
+            "Ngăn Windows chuyển bộ định thời kernel sang chế độ nghỉ động khi đang chơi trên máy bàn — giúp DPC latency và frametime ổn định hơn (+1–2% 1% Low). Không áp dụng cho Laptop/pin vì tăng điện năng idle. An toàn với Anti-Cheat.",
+            "bcdedit /set {current} disabledynamictick yes (chỉ áp dụng Desktop AC). Cần khởi động lại. Khôi phục: trả giá trị cũ hoặc bcdedit /deletevalue {current} disabledynamictick."),
+
         // ---- GPU & Graphics ------------------------------------------------------------------
 
         ["gpu.gamedvr"] = new(
@@ -80,6 +90,26 @@ public static class TweakTexts
             "NVIDIA · Nguồn hiệu năng cao theo game",
             "Thử Prefer maximum performance cho game đã chọn khi dùng Esports và máy đang cắm sạc.",
             "NVAPI DRS → PREFERRED_PSTATE_ID (0x1057EB71) trong hồ sơ ứng dụng. Mở lại game và đo lại FPS/1% low để so sánh."),
+
+        ["gpu.nvdrs.perf"] = new(
+            "NVIDIA DRS · Tối ưu lọc texture, Low Latency & P0",
+            "Cấu hình hồ sơ gốc NVIDIA qua NVAPI DRS: Texture Filtering Quality = High Performance (đánh đổi nhẹ độ sắc texture xa lấy hiệu năng), bật Anisotropic/Trilinear opt & Threaded Optimization, Low Latency Mode On, tắt CUDA Force P2 State (giữ xung VRAM P0). Không đụng file game, an toàn với Anti-Cheat.",
+            "NVAPI DRS Base Profile: QUALITY_ENHANCEMENTS_ID (0x00CE2691) = 0x14, PS_TEXFILTER_ANISO_OPTS2_ID (0x00E73211) = 1, PS_TEXFILTER_BILINEAR_IN_ANISO_ID (0x0084CD70) = 1, PS_TEXFILTER_NO_NEG_LODBIAS_ID (0x0019BB68) = 1, OGL_THREAD_CONTROL_ID (0x20C1221E) = 1, PRERENDERLIMIT_ID (0x007BA09E) = 1, CUDA_FORCE_P2_STATE (0x50166C5E) = 0. Khôi phục: trả đúng giá trị gốc hoặc RestoreBaseProfileDefault."),
+
+        ["gpu.nvdrs.rbar"] = new(
+            "NVIDIA DRS · Ép bật Resizable BAR theo game (Nâng cao)",
+            "Bật ép Resizable BAR (1 GB) cho danh sách game đã chọn qua hồ sơ ứng dụng NVIDIA — có thể tăng +3–15% FPS ở game hỗ trợ tốt, nhưng một số game DX11 cũ có thể giảm FPS nên cần đo lại. Yêu cầu ReBAR đã bật trong BIOS. Không đụng file game, an toàn với Anti-Cheat.",
+            "NVAPI DRS per-game profile: 0x000F00BA = 1, 0x000F00BB = 1, 0x000F00FF = 0x40000000 (1 GB). Khôi phục: trả lại giá trị gốc hoặc bỏ ghi đè theo từng game."),
+
+        ["gpu.amdlargepage"] = new(
+            "AMD · Bật KMD Internal Large Page",
+            "Bật bộ nhớ trang lớn nội bộ cho driver GPU AMD — giảm nhẹ overhead ánh xạ bộ nhớ trên GPU rời AMD. Không đụng file game, an toàn với Anti-Cheat.",
+            @"HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\<000x> → KMD_EnableInternalLargePage = 2 (DWORD). Cần khởi động lại. Khôi phục: trả giá trị gốc."),
+
+        ["gpu.irqaffinity"] = new(
+            "Ghim ngắt MSI-X GPU sang nhân riêng (tránh Core 0)",
+            "Chuyển ngắt PCIe của GPU rời ra khỏi Core 0 (nơi nhiều game DX11/hệ thống chạy luồng chính) sang một nhân vật lý chuyên biệt trên CPU ≥6 nhân — giảm DPC latency và khựng 1% Low khi tải cao. Chỉ áp dụng khi GPU đã bật MSI Mode. Không đụng file game, an toàn với Anti-Cheat.",
+            @"HKLM\SYSTEM\CurrentControlSet\Enum\<GPU PCI>\Device Parameters\Interrupt Management\Affinity Policy → DevicePolicy = 4 (IrqPolicySpecifiedProcessors), AssignmentSetOverride = REG_BINARY bitmask nhân mục tiêu. Cần khởi động lại. Khôi phục: trả giá trị gốc."),
 
         ["gpu.amdulps"] = new(
             "Tắt AMD ULPS (giảm tụt xung / giật khung hình)",
@@ -128,7 +158,47 @@ public static class TweakTexts
             "Giải phóng bộ nhớ Standby (cache) thành RAM trống thật sự khi RAM trống thấp — giảm khựng giữa trận trên máy ≤16 GB RAM. Không đụng Pagefile, không ép working set ứng dụng.",
             "NtSetSystemInformation(SystemMemoryListInformation = 80, MemoryPurgeStandbyList = 4) với quyền SeProfileSingleProcessPrivilege. Chạy một lần khi bạn yêu cầu."),
 
+        ["mem.compression"] = new(
+            "Tắt nén bộ nhớ Windows (Chỉ máy ≥32 GB RAM)",
+            "Tắt Memory Compression trên máy có từ 32 GB RAM trở lên — loại bỏ xung CPU nén/giải nén RAM ngầm, giúp 1% Low ổn định hơn khi tải nặng. Tự động khóa trên máy ≤16 GB RAM để tránh tràn sang Pagefile gây giật nặng. Không đụng file game, an toàn với Anti-Cheat.",
+            "PowerShell: Disable-MMAgent -MemoryCompression (khôi phục: Enable-MMAgent -MemoryCompression). Yêu cầu ≥32 GB RAM và cần khởi động lại."),
+
+        ["mem.largepages"] = new(
+            "Cấp quyền Large Pages (Lock Pages in Memory)",
+            "Cấp quyền SeLockMemoryPrivilege cho tài khoản hiện tại để các game/engine hỗ trợ MEM_LARGE_PAGES giảm TLB miss (có ích ở game hỗ trợ Large Pages, không tác động game thường). Không đụng file game, an toàn với Anti-Cheat.",
+            "Win32 advapi32 LSA Policy (LsaAddAccountRights / LsaRemoveAccountRights): SeLockMemoryPrivilege cho user hiện tại. Cần đăng xuất hoặc khởi động lại để token có hiệu lực."),
+
         // ---- Storage & OS Background (FPS Impact) --------------------------------------------
+
+        ["sys.nvme"] = new(
+            "Tắt ngủ sâu NVMe (NOPPME & Idle Timeout — AC)",
+            "Tắt chế độ tiết kiệm điện sâu của ổ NVMe khi cắm sạc — loại bỏ độ trễ 5–20 ms khi ổ NVMe thức dậy giữa trận (giảm khựng load map/texture ở game thế giới mở). Chỉ đổi giá trị AC, không ảnh hưởng pin.",
+            "powrprof: PowerWriteACValueIndex trên plan đang dùng, SUB_DISK 0012ee47-… → NVMe NOPPME (fc7372b6-…) = 0, Primary NVMe Idle Timeout (d639518a-…) = 0. Khôi phục: ghi lại giá trị AC gốc."),
+
+        ["sys.tasks"] = new(
+            "Tắt tác vụ nền Telemetry & Bảo trì định kỳ",
+            "Vô hiệu hóa các Scheduled Tasks hay bật bất ngờ giữa trận gây nghẽn 20–40% CPU/ổ đĩa (CompatTelRunner, CEIP, DiskDiagnostic). Không ảnh hưởng Windows Update hay Anti-Cheat.",
+            @"schtasks /Change /TN <task> /DISABLE cho Application Experience\Microsoft Compatibility Appraiser, CEIP\Consolidator, CEIP\UsbCeip, DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector (chỉ các task đang tồn tại & bật). Khôi phục: /ENABLE lại từng task gốc."),
+
+        ["sys.defender.exclusions"] = new(
+            "Thêm ngoại lệ thư mục Game cho Windows Defender",
+            "Thêm thư mục cài game đã chọn và thư mục Shader Cache vào danh sách ngoại lệ quét thời gian thực của Windows Defender — giảm giật MsMpEng.exe khi load map/biên dịch shader. VẪN GIỮ Windows Defender bật bảo vệ toàn máy. Không đụng file game, an toàn với Anti-Cheat.",
+            "PowerShell: Add-MpPreference -ExclusionPath '<thư mục game / shader cache>'. Khôi phục: Remove-MpPreference -ExclusionPath đúng các thư mục do app thêm."),
+
+        ["sys.services"] = new(
+            "Tắt dịch vụ nền không cần thiết (Telemetry / SysMain)",
+            "Chuyển các dịch vụ nền gây spike CPU/đĩa (DiagTrack, WerSvc, PcaSvc, MapsBroker, NvTelemetryContainer; chỉ tắt SysMain trên SSD ≥16 GB RAM, cấm trên HDD) sang Disabled/Manual. TUYỆT ĐỐI không chạm Anti-Cheat, Windows Update hay Xbox*.",
+            "Win32 advapi32 Service Control Manager (ChangeServiceConfigW / ControlService): sao lưu StartType & trạng thái chạy gốc của từng dịch vụ và khôi phục nguyên trạng 100%."),
+
+        ["sys.cfg.game"] = new(
+            "Tắt Control Flow Guard (CFG) theo từng Game (DX12)",
+            "Tắt kiểm tra CFG chỉ riêng cho file .exe game bạn chọn (KHÔNG tắt toàn hệ thống) — khắc phục giật khung hình biên dịch pipeline DX12 trên một số game UE4/UE5 (+5–15% 1% Low ở game bị ảnh hưởng). Lưu ý: giảm nhẹ lớp bảo vệ exploit cho riêng .exe game đó.",
+            "PowerShell: Set-ProcessMitigation -Name '<game.exe>' -Disable CFG (khôi phục: -Reset CFG). Chỉ áp dụng cho danh sách game người dùng chọn."),
+
+        ["sys.vbs.off"] = new(
+            "Tắt VBS / Core Isolation (HVCI — Nâng cao, Rủi ro Anti-Cheat)",
+            "CẢNH BÁO ANTI-CHEAT & BẢO MẬT: Tắt VBS/HVCI có thể tăng +1–5% FPS (CPU mới) đến +6–20% FPS (CPU cũ), NHƯNG FACEIT AC BẮT BUỘC BẬT HVCI và Riot Vanguard có thể báo lỗi VAN: RESTRICTION! Chỉ dùng nếu bạn không chơi các game yêu cầu HVCI và chấp nhận giảm bảo mật kernel.",
+            @"bcdedit /set {current} vsmlaunchtype off + HKLM\SYSTEM\CurrentControlSet\Control\DeviceGuard → EnableVirtualizationBasedSecurity = 0 + Scenarios\HypervisorEnforcedCodeIntegrity → Enabled = 0. Cần khởi động lại (một số máy khóa EFI cần tắt thêm trong Windows Security). Khôi phục: trả lại giá trị gốc + reboot."),
 
         ["sys.visualfx"] = new(
             "Giảm hiệu ứng hình ảnh & trong suốt DWM",
@@ -214,7 +284,11 @@ public static class TweakTexts
             "sys.trim" => allMatch ? "TRIM bật" : "TRIM tắt",
             "gpu.mpo" => allMatch ? "MPO được đặt tắt" : "MPO do Windows quản lý",
             "gpu.amdulps" when allMatch => "AMD ULPS tắt",
+            "gpu.amdlargepage" when allMatch => "AMD Large Page bật",
+            "gpu.irqaffinity" when allMatch => "Đã ghim ngắt MSI-X GPU",
             "gpu.msi" when allMatch => "MSI bật trên các thiết bị hỗ trợ",
+            "cpu.mitigations" when allMatch => "CPU Mitigations đang tắt (Nâng cao)",
+            "sys.vbs.off" when allMatch => "VBS/HVCI đã cấu hình tắt",
             "net.throttling" => allMatch ? "Giới hạn mạng tắt" : "Giới hạn mạng theo Windows",
             "net.nagle" => allMatch ? "ACK tức thì bật" : "ACK theo cấu hình mạng hiện tại",
             "sys.visualfx" when allMatch => "Đã giảm hiệu ứng giao diện",

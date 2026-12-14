@@ -60,6 +60,21 @@ public sealed record HardwareProfile
 
     public long RamTotalMb { get; init; }
 
+    /// <summary>Number of populated RAM DIMM sticks from Win32_PhysicalMemory (0 when unknown).</summary>
+    public int RamDimmCount { get; init; }
+
+    /// <summary>Current configured RAM speed in MT/s (Win32_PhysicalMemory.ConfiguredClockSpeed).</summary>
+    public int RamConfiguredMhz { get; init; }
+
+    /// <summary>Rated / maximum RAM speed in MT/s (Win32_PhysicalMemory.Speed).</summary>
+    public int RamMaxSpeedMhz { get; init; }
+
+    /// <summary>Current primary display refresh rate in Hz (0 when unknown).</summary>
+    public int CurrentRefreshHz { get; init; }
+
+    /// <summary>Maximum supported refresh rate at the current resolution in Hz (0 when unknown).</summary>
+    public int MaxSupportedRefreshHz { get; init; }
+
     public IReadOnlyList<DiskInfo> Disks { get; init; } = Array.Empty<DiskInfo>();
 
     public FormFactor FormFactor { get; init; } = FormFactor.Desktop;
@@ -90,6 +105,15 @@ public sealed record HardwareProfile
 
     /// <summary>True when both an integrated GPU and a discrete GPU are present (Optimus / dual-GPU).</summary>
     public bool IsDualGpu => Gpus.Any(g => g.IsIntegrated) && Gpus.Any(g => !g.IsIntegrated);
+
+    /// <summary>True when only 1 physical RAM stick is populated (Single-Channel bottleneck).</summary>
+    public bool IsLikelySingleChannel => RamDimmCount == 1;
+
+    /// <summary>True when RAM is running below its rated speed (XMP / EXPO / DOCP likely disabled).</summary>
+    public bool IsRamBelowRatedSpeed => RamConfiguredMhz > 0 && RamMaxSpeedMhz > 0 && RamConfiguredMhz < RamMaxSpeedMhz - 100;
+
+    /// <summary>True when the monitor supports a significantly higher refresh rate than currently configured.</summary>
+    public bool IsRefreshRateSuboptimal => CurrentRefreshHz > 0 && MaxSupportedRefreshHz >= CurrentRefreshHz + 15;
 
     public bool IsLaptop => FormFactor == FormFactor.Laptop;
 

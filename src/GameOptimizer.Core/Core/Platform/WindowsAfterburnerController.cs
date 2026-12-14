@@ -51,6 +51,37 @@ public sealed class WindowsAfterburnerController : IAfterburnerController
         }
     }
 
+    public bool ApplyProfile(string afterburnerExe, int profileNumber, out string error)
+    {
+        error = string.Empty;
+        if (profileNumber is < 1 or > 5)
+        {
+            error = "Profile MSI Afterburner phải nằm trong khoảng 1–5.";
+            return false;
+        }
+
+        try
+        {
+            if (!File.Exists(afterburnerExe))
+            {
+                error = "Không tìm thấy file MSIAfterburner.exe.";
+                return false;
+            }
+
+            using var process = Process.Start(new ProcessStartInfo(afterburnerExe, $"-Profile{profileNumber}")
+            {
+                UseShellExecute = true,
+                WorkingDirectory = Path.GetDirectoryName(afterburnerExe) ?? string.Empty,
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
     public int Stop(out string error)
     {
         error = string.Empty;

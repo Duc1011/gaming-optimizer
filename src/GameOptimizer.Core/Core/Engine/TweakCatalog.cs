@@ -11,8 +11,8 @@ public static class TweakCatalog
 {
     /// <summary>
     /// All tweaks in execution order. Order matters: the power plan is switched before the AC power
-    /// settings that write into the active plan (core parking, PCIe ASPM, Wi-Fi power); cleanup +
-    /// standby purge run last. Restore runs in reverse.
+    /// settings that write into the active plan (core parking, PCIe ASPM, NVMe power, Wi-Fi power);
+    /// MSI Mode runs before GPU IRQ Affinity; cleanup + standby purge run last. Restore runs in reverse.
     /// </summary>
     public static IReadOnlyList<ITweak> CreateDefault() => new ITweak[]
     {
@@ -24,27 +24,41 @@ public static class TweakCatalog
         new PrioritySeparationTweak(),
         new GameModeTweak(),
         new GlobalTimerResolutionTweak(),
+        new CpuMitigationsTweak(),
+        new DynamicTickTweak(),
 
         // GPU & Graphics (FPS)
         new GameDvrTweak(),
         new WindowedOptimizationsTweak(),
         new GpuShaderCacheTweak(),
         new NvidiaPowerModeTweak(),
+        new NvidiaDrsPerfTweak(),
+        new NvidiaPerGameReBarTweak(),
         new AmdUlpsTweak(),
+        new AmdLargePageTweak(),
         new GameGpuPreferenceTweak(),
         new HagsOffTweak(),
         new HagsTweak(),
         new PcieAspmTweak(),
         new MpoTweak(),
         new MsiModeTweak(),
+        new GpuIrqAffinityTweak(),
 
         // RAM & OS latency (1% Low)
         new MmcssTweak(),
+        new MemoryCompressionTweak(),
+        new LargePagesTweak(),
 
-        // System, Visual Effects & Storage (FPS)
+        // System, Visual Effects, Storage & OS Bloat (FPS)
         new VisualEffectsTweak(),
         new BackgroundBloatTweak(),
+        new ScheduledTasksTweak(),
+        new NvmePowerTweak(),
         new TrimTweak(),
+        new DefenderGameExclusionTweak(),
+        new BloatServicesTweak(),
+        new PerGameCfgTweak(),
+        new VbsToggleTweak(),
         new TempCleanTweak(),
         new ShaderCacheTweak(),
 
