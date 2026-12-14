@@ -950,4 +950,127 @@ public sealed class DeepFpsTweaksTests
         Assert.False(runningState.IsOptimal, "cannot be optimal while VbsRunning/HvciRunning is still true");
         Assert.True(runningState.Summary.Contains("chờ khởi động lại", StringComparison.Ordinal), runningState.Summary);
     }
+
+    [Test]
+    public void BitLockerStatusNull_TriesSuspend_FailsClosedWhenSuspendFails_AndSucceedsWhenSuspendWorks()
+    {
+        // Fix 1: Unknown BitLocker status (null) must fail-closed if Suspend-BitLocker fails on BOTH Apply & Revert.
+        var dynTweak = new DynamicTickTweak();
+        using var env = new TestEnvironment();
+        env.SystemCommands.BitLockerProtected = null;
+        env.SystemCommands.SuspendBitLockerSucceeds = false;
+        env.SystemCommands.BcdValues[DynamicTickTweak.BcdKey] = "no";
+        var ctx = Ctx(env);
+
+        var dynFail = dynTweak.Apply(ctx, dryRun: false);
+        Assert.Equal(TweakOutcome.Failed, dynFail.Outcome);
+        Assert.True(dynFail.Message.Contains("Không xác định được trạng thái BitLocker — hủy ghi BCD", StringComparison.Ordinal), dynFail.Message);
+        Assert.Equal(1, env.SystemCommands.BitLockerSuspendCalls);
+        Assert.Equal("no", env.SystemCommands.ReadBcdValue(DynamicTickTweak.BcdKey), "BCD untouched when null BitLocker cannot suspend");
+
+        env.SystemCommands.SuspendBitLockerSucceeds = true;
+        var dynSnap = dynTweak.CaptureSnapshot(ctx)!;
+        Assert.Equal(TweakOutcome.Applied, dynTweak.Apply(ctx, dryRun: false).Outcome);
+        Assert.Equal(2, env.SystemCommands.BitLockerSuspendCalls);
+        Assert.Equal("yes", env.SystemCommands.ReadBcdValue(DynamicTickTweak.BcdKey));
+
+        // Revert must also fail-closed when status is null and suspend fails.
+        env.SystemCommands.SuspendBitLockerSucceeds = false;
+        var dynRevFail = dynTweak.Revert(ctx, dynSnap);
+        Assert.Equal(TweakOutcome.Failed, dynRevFail.Outcome);
+        Assert.True(dynRevFail.Message.Contains("Không xác định được trạng thái BitLocker — hủy ghi BCD", StringComparison.Ordinal), dynRevFail.Message);
+        Assert.Equal("yes", env.SystemCommands.ReadBcdValue(DynamicTickTweak.BcdKey));
+
+        env.SystemCommands.SuspendBitLockerSucceeds = true;
+        Assert.Equal(TweakOutcome.Reverted, dynTweak.Revert(ctx, dynSnap).Outcome);
+        Assert.Equal("no", env.SystemCommands.ReadBcdValue(DynamicTickTweak.BcdKey));
+
+        // Same fail-closed check for VbsToggleTweak (Apply & Revert).
+        var vbsTweak = new VbsToggleTweak();
+        using var vbsEnv = new TestEnvironment();
+        vbsEnv.Registry.Seed(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue, RegValue.DWord(1));
+        vbsEnv.Registry.Seed(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue, RegValue.DWord(1));
+        vbsEnv.SystemCommands.BitLockerProtected = null;
+        vbsEnv.SystemCommands.SuspendBitLockerSucceeds = false;
+        var vbsCtx = Ctx(vbsEnv);
+
+        var vbsFail = vbsTweak.Apply(vbsCtx, dryRun: false);
+        Assert.Equal(TweakOutcome.Failed, vbsFail.Outcome);
+        Assert.True(vbsFail.Message.Contains("Không xác định được trạng thái BitLocker — hủy ghi BCD", StringComparison.Ordinal), vbsFail.Message);
+        Assert.Equal(0, vbsEnv.Registry.WriteCount, "VBS must not write Registry when null BitLocker suspend fails");
+
+        vbsEnv.SystemCommands.SuspendBitLockerSucceeds = true;
+        var vbsSnap = vbsTweak.CaptureSnapshot(vbsCtx)!;
+        Assert.Equal(TweakOutcome.Applied, vbsTweak.Apply(vbsCtx, dryRun: false).Outcome);
+
+        vbsEnv.SystemCommands.SuspendBitLockerSucceeds = false;
+        var vbsRevFail = vbsTweak.Revert(vbsCtx, vbsSnap);
+        Assert.Equal(TweakOutcome.Failed, vbsRevFail.Outcome);
+        Assert.True(vbsRevFail.Message.Contains("Không xác định được trạng thái BitLocker — hủy ghi BCD", StringComparison.Ordinal), vbsRevFail.Message);
+        Assert.Equal("off", vbsEnv.SystemCommands.ReadBcdValue(VbsToggleTweak.BcdKey));
+
+        vbsEnv.SystemCommands.SuspendBitLockerSucceeds = true;
+        Assert.Equal(TweakOutcome.Reverted, vbsTweak.Revert(vbsCtx, vbsSnap).Outcome);
+    }
+
+    [Test]
+    public void DefenderExclusions_BlocksRelocatedDownloadsFolderFromKnownFolderPath()
+    {
+        // Fix 2: Relocated Downloads folder (e.g., on D:\ or another root) must be blocked by SHGetKnownFolderPath.
+        using var env = new TestEnvironment();
+        var relocatedDownloads = Path.Combine(env.WorkDir, "MovedDownloads");
+        var gameSubfolder = Path.Combine(relocatedDownloads, "MyGame");
+        Directory.CreateDirectory(gameSubfolder);
+
+        var prevResolver = DefenderGameExclusionTweak.DownloadsFolderResolver;
+        try
+        {
+            DefenderGameExclusionTweak.DownloadsFolderResolver = () => relocatedDownloads;
+            Assert.False(DefenderGameExclusionTweak.IsSafeExclusionFolder(relocatedDownloads), "relocated Downloads root must be blocked");
+            Assert.False(DefenderGameExclusionTweak.IsSafeExclusionFolder(relocatedDownloads + Path.DirectorySeparatorChar), "trailing slash must still be blocked");
+            Assert.True(DefenderGameExclusionTweak.IsSafeExclusionFolder(gameSubfolder), "specific game subfolder inside Downloads remains allowed");
+        }
+        finally
+        {
+            DefenderGameExclusionTweak.DownloadsFolderResolver = prevResolver;
+        }
+    }
+
+    [Test]
+    public void NvidiaDrsPerf_Revert_SkipsMissingLegacySnapshotKeys_PreservingUserValue()
+    {
+        // Fix 3: Legacy snapshots missing a newly added target (e.g. DisableTrilinSlope) must skip that target
+        // rather than calling RestoreBaseProfileDefault and wiping user-configured NVIDIA settings.
+        var tweak = new NvidiaDrsPerfTweak();
+        using var env = new TestEnvironment(Profiles.Desktop(gpu: Profiles.Rtx4070));
+        var ctx = Ctx(env);
+
+        // User had manually set Trilinear Opt (DisableTrilinSlope = 1) and QualityEnhancements = 0,
+        // while OglThreadControl was originally at driver default (captured as empty-string sentinel).
+        env.NvApi.BaseSettings[NvApiConstants.TexFilterDisableTrilinSlopeId] = 1u;
+        env.NvApi.BaseSettings[NvApiConstants.QualityEnhancementsId] = 0x14u;
+        env.NvApi.BaseSettings[NvApiConstants.OglThreadControlId] = 1u;
+
+        // Legacy snapshot captured before DisableTrilinSlope existed:
+        var legacySnap = new TweakSnapshot { TweakId = NvidiaDrsPerfTweak.TweakId };
+        legacySnap.Data["Captured"] = "1";
+        legacySnap.Data["QualityEnhancements"] = "0"; // numeric -> restore to 0
+        legacySnap.Data["OglThreadControl"] = "";    // captured default sentinel -> RestoreBaseProfileDefault
+        // "DisableTrilinSlope" intentionally omitted!
+
+        var res = tweak.Revert(ctx, legacySnap);
+        Assert.Equal(TweakOutcome.Reverted, res.Outcome, res.Message);
+        Assert.Equal(1u, env.NvApi.BaseSettings[NvApiConstants.TexFilterDisableTrilinSlopeId], "missing key in legacy snapshot must NOT be reset");
+        Assert.Equal(0u, env.NvApi.BaseSettings[NvApiConstants.QualityEnhancementsId], "captured numeric key restored to 0");
+        Assert.False(env.NvApi.BaseSettings.ContainsKey(NvApiConstants.OglThreadControlId), "captured default sentinel restored to driver default");
+
+        // Fresh CaptureSnapshot records all targets (including empty string for unset ones) so normal Revert resets all applied keys.
+        env.NvApi.BaseSettings.Clear();
+        var freshSnap = tweak.CaptureSnapshot(ctx)!;
+        Assert.True(freshSnap.Data.ContainsKey("DisableTrilinSlope"));
+        Assert.Equal(string.Empty, freshSnap.Data["DisableTrilinSlope"]);
+        Assert.Equal(TweakOutcome.Applied, tweak.Apply(ctx, dryRun: false).Outcome);
+        Assert.Equal(TweakOutcome.Reverted, tweak.Revert(ctx, freshSnap).Outcome);
+        Assert.False(env.NvApi.BaseSettings.ContainsKey(NvApiConstants.TexFilterDisableTrilinSlopeId), "fresh snapshot reverts newly applied key to default");
+    }
 }

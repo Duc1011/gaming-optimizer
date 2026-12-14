@@ -832,8 +832,25 @@ public sealed class DynamicTickTweak : TweakBase
     {
         error = null;
         var cmd = context.Services.SystemCommands;
-        if (cmd.IsSystemDriveBitLockerProtected() != true)
+        var status = cmd.IsSystemDriveBitLockerProtected();
+        if (status == false)
         {
+            return true;
+        }
+
+        if (status is null)
+        {
+            context.Log.Write(new LogEntry(
+                DateTime.Now,
+                LogLevel.Warning,
+                "Không xác định được trạng thái BitLocker — thử tạm dừng BitLocker cho 1 lần khởi động lại trước khi ghi BCD...",
+                Id));
+            if (!cmd.SuspendSystemDriveBitLocker(1))
+            {
+                error = "Không xác định được trạng thái BitLocker — hủy ghi BCD";
+                return false;
+            }
+
             return true;
         }
 

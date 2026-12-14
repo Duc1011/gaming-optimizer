@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Security;
 using GameOptimizer.Core.Constants;
 using GameOptimizer.Core.Contracts;
@@ -994,6 +995,50 @@ public sealed class DefenderGameExclusionTweak : TweakBase
         }
     }
 
+    private static readonly Guid FolderIdDownloads = new("374DE290-123F-4565-9164-39C4925E467B");
+
+    /// <summary>
+    /// Internal test hook overriding known-folder Downloads resolution without mutating OS settings.
+    /// </summary>
+    internal static Func<string?>? DownloadsFolderResolver { get; set; }
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
+    private static extern int SHGetKnownFolderPath(ref Guid rfid, uint dwFlags, IntPtr hToken, out IntPtr ppszPath);
+
+    private static string? GetDownloadsFolderPath()
+    {
+        if (DownloadsFolderResolver is { } resolver)
+        {
+            return resolver();
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        var pathPtr = IntPtr.Zero;
+        try
+        {
+            var folderId = FolderIdDownloads;
+            var hr = SHGetKnownFolderPath(ref folderId, 0, IntPtr.Zero, out pathPtr);
+            return hr == 0 && pathPtr != IntPtr.Zero
+                ? Marshal.PtrToStringUni(pathPtr)
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (pathPtr != IntPtr.Zero)
+            {
+                Marshal.FreeCoTaskMem(pathPtr);
+            }
+        }
+    }
+
     private static IReadOnlyList<string> BuildBlockedExactRoots()
     {
         var roots = new List<string>();
@@ -1018,7 +1063,13 @@ public sealed class DefenderGameExclusionTweak : TweakBase
 
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         Add(userProfile);
-        if (!string.IsNullOrWhiteSpace(userProfile))
+
+        var downloads = GetDownloadsFolderPath();
+        if (!string.IsNullOrWhiteSpace(downloads))
+        {
+            Add(downloads);
+        }
+        else if (!string.IsNullOrWhiteSpace(userProfile))
         {
             Add(Path.Combine(userProfile, "Downloads"));
         }
@@ -1845,8 +1896,25 @@ public sealed class VbsToggleTweak : TweakBase
     {
         error = null;
         var cmd = context.Services.SystemCommands;
-        if (cmd.IsSystemDriveBitLockerProtected() != true)
+        var status = cmd.IsSystemDriveBitLockerProtected();
+        if (status == false)
         {
+            return true;
+        }
+
+        if (status is null)
+        {
+            context.Log.Write(new LogEntry(
+                DateTime.Now,
+                LogLevel.Warning,
+                "Không xác định được trạng thái BitLocker — thử tạm dừng BitLocker cho 1 lần khởi động lại trước khi ghi BCD...",
+                Id));
+            if (!cmd.SuspendSystemDriveBitLocker(1))
+            {
+                error = "Không xác định được trạng thái BitLocker — hủy ghi BCD";
+                return false;
+            }
+
             return true;
         }
 

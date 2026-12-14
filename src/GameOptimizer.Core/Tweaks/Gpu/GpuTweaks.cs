@@ -1228,10 +1228,9 @@ public sealed class NvidiaDrsPerfTweak : TweakBase
         foreach (var target in Targets)
         {
             var current = nv.GetBaseProfileDword(target.SettingId);
-            if (current is not null)
-            {
-                snapshot.Data[target.SnapshotKey] = current.Value.ToString(CultureInfo.InvariantCulture);
-            }
+            snapshot.Data[target.SnapshotKey] = current is not null
+                ? current.Value.ToString(CultureInfo.InvariantCulture)
+                : string.Empty;
         }
 
         return snapshot;
@@ -1300,7 +1299,13 @@ public sealed class NvidiaDrsPerfTweak : TweakBase
                 found = snapshot.Data.TryGetValue("TrilinearOpt", out text);
             }
 
-            if (found && uint.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var prev))
+            if (!found)
+            {
+                // Older snapshot did not include this target; skip instead of wiping user-configured values.
+                continue;
+            }
+
+            if (uint.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var prev))
             {
                 ok &= nv.SetBaseProfileDword(target.SettingId, prev);
             }
