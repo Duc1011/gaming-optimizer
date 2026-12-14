@@ -53,11 +53,20 @@ public static class ProcessBoostRules
         "onedrive", "teams", "ms-teams", "spotify",
         "epicwebhelper", "steamwebhelper",
         "searchhost", "widgets", "widgetservice",
-        "discord", "shapr3d",
+        "shapr3d",
         "icue", "armourycrate", "armourycrate.usersessionhelper",
         "lghub", "lghub_agent", "razersynapse", "razercentral",
         "creative cloud", "adobeipcbroker", "ccxprocess",
-        "slack", "telegram", "phoneexperiencehost", "nvbroadcast",
+        "phoneexperiencehost",
+    };
+
+    /// <summary>
+    /// Voice/communication apps: throttled ONLY with BELOW_NORMAL_PRIORITY_CLASS (never EcoQoS, never
+    /// lowered I/O or Page priority, never pinned away) to prevent robotic audio or call dropouts.
+    /// </summary>
+    public static readonly IReadOnlySet<string> VoiceApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "discord", "telegram", "slack",
     };
 
     /// <summary>Non-game fullscreen apps (media players, browsers, IDEs, capture tools) excluded from game boosting.</summary>
@@ -141,11 +150,12 @@ public static class ProcessBoostRules
             || name.StartsWith("sguard", StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Browsers, capture/creative tools, launchers, background hogs: never boosted as a "game".</summary>
+    /// <summary>Browsers, capture/creative tools, launchers, background hogs, voice apps: never boosted as a "game".</summary>
     public static bool IsKnownNonGameApp(string? processName)
     {
         var name = NormalizeName(processName);
-        return !string.IsNullOrEmpty(name) && (NonGameFullscreenApps.Contains(name) || BackgroundResourceHogs.Contains(name));
+        return !string.IsNullOrEmpty(name)
+            && (NonGameFullscreenApps.Contains(name) || BackgroundResourceHogs.Contains(name) || VoiceApps.Contains(name));
     }
 
     public static bool IsProtectedProcess(string? processName) =>
@@ -162,14 +172,28 @@ public static class ProcessBoostRules
         return BackgroundResourceHogs.Contains(name);
     }
 
+    public static bool IsVoiceApp(string? processName)
+    {
+        var name = NormalizeName(processName);
+        if (string.IsNullOrEmpty(name) || IsProtectedProcess(name))
+        {
+            return false;
+        }
+
+        return VoiceApps.Contains(name);
+    }
+
+    public static bool IsThrottleCandidate(string? processName) =>
+        IsBackgroundHog(processName) || IsVoiceApp(processName);
+
     /// <summary>
     /// Determines whether the foreground process is an active game safe to boost.
-    /// Never matches protected system, anti-cheat, browser, or media/IDE processes.
+    /// Never matches protected system, anti-cheat, browser, voice, or media/IDE processes.
     /// </summary>
     public static bool IsLikelyGame(ForegroundProcessInfo fg, IReadOnlySet<string>? userConfiguredGames = null)
     {
         var name = NormalizeName(fg.ProcessName);
-        if (string.IsNullOrEmpty(name) || IsProtectedProcess(name) || BackgroundResourceHogs.Contains(name))
+        if (string.IsNullOrEmpty(name) || IsProtectedProcess(name) || BackgroundResourceHogs.Contains(name) || VoiceApps.Contains(name))
         {
             return false;
         }

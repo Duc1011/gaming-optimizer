@@ -242,12 +242,12 @@ public sealed class DiagnosticService : IDiagnosticService
 
         if (profile.IsLikelySingleChannel)
         {
-            list.Add("RAM 1 thanh (Single-Channel): lắp thêm 1 thanh cùng dung lượng/bus để chạy Dual-Channel có thể tăng +10–35% FPS & 1% Low.");
+            list.Add("RAM 1 thanh (Single-Channel): băng thông bộ nhớ bị giảm một nửa — lắp thêm 1 thanh cùng dung lượng/bus để chạy Dual-Channel giúp cải thiện đáng kể FPS và 1% Low.");
         }
 
         if (profile.IsRamBelowRatedSpeed)
         {
-            list.Add($"RAM đang chạy {profile.RamConfiguredMhz} MHz (thấp hơn mức {profile.RamMaxSpeedMhz} MHz): vào BIOS bật XMP / EXPO / DOCP để tăng +5–15% FPS.");
+            list.Add($"RAM đang chạy {profile.RamConfiguredMhz} MHz (thấp hơn mức {profile.RamMaxSpeedMhz} MHz): vào BIOS bật XMP / EXPO / DOCP để đạt đúng băng thông thiết kế.");
         }
 
         if (profile.IsRefreshRateSuboptimal)

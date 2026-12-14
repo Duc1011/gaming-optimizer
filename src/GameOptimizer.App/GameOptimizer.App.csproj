@@ -12,6 +12,8 @@
     <!-- Only for the tray icon (NotifyIcon); WPF has none. Its implicit usings are removed below to avoid
          Application / MessageBox / ... ambiguities with WPF. -->
     <UseWindowsForms>true</UseWindowsForms>
+    <!-- app.manifest already configures PerMonitorV2 DPI awareness for the WPF host; WinForms is only used for NotifyIcon. -->
+    <NoWarn>$(NoWarn);WFAC010</NoWarn>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>12</LangVersion>

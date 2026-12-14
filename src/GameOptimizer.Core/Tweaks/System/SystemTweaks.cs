@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security;
 using GameOptimizer.Core.Constants;
 using GameOptimizer.Core.Contracts;
 using GameOptimizer.Core.Engine;
@@ -700,7 +701,7 @@ public sealed class NvmePowerTweak : TweakBase
     public const uint DesiredIdleTimeout = 0;
 
     public NvmePowerTweak()
-        : base(TweakId, TweakCategory.System, RiskLevel.Safe, PresetLevel.Competitive, requiresReboot: false)
+        : base(TweakId, TweakCategory.System, RiskLevel.Safe, PresetLevel.CustomOnly, requiresReboot: false)
     {
     }
 
@@ -837,7 +838,7 @@ public sealed class ScheduledTasksTweak : TweakBase
     };
 
     public ScheduledTasksTweak()
-        : base(TweakId, TweakCategory.System, RiskLevel.Safe, PresetLevel.Balanced, requiresReboot: false)
+        : base(TweakId, TweakCategory.System, RiskLevel.Safe, PresetLevel.CustomOnly, requiresReboot: false)
     {
     }
 
@@ -970,45 +971,95 @@ public sealed class DefenderGameExclusionTweak : TweakBase
     public const string TweakId = "sys.defender.exclusions";
 
     public DefenderGameExclusionTweak()
-        : base(TweakId, TweakCategory.System, RiskLevel.Moderate, PresetLevel.CustomOnly, requiresReboot: false)
+        : base(TweakId, TweakCategory.System, RiskLevel.Advanced, PresetLevel.CustomOnly, requiresReboot: false)
     {
     }
 
     public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
 
-    public static bool IsSafeExclusionFolder(string? folder)
+    private static string? TryNormalizePath(string? path)
     {
-        if (string.IsNullOrWhiteSpace(folder))
+        if (string.IsNullOrWhiteSpace(path))
         {
-            return false;
+            return null;
         }
 
         try
         {
-            var full = Path.GetFullPath(folder.Trim().Trim('"')).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (full.Length < 6)
-            {
-                return false;
-            }
-
-            var root = Path.GetPathRoot(full)?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            var winDir = Environment.GetEnvironmentVariable("SystemRoot")?.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (!string.IsNullOrEmpty(winDir) && string.Equals(full, winDir, StringComparison.OrdinalIgnoreCase))
-            {
-                return false;
-            }
-
-            return true;
+            return Path.GetFullPath(path.Trim().Trim('"')).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         }
         catch
         {
+            return null;
+        }
+    }
+
+    private static IReadOnlyList<string> BuildBlockedExactRoots()
+    {
+        var roots = new List<string>();
+        void Add(string? p)
+        {
+            var n = TryNormalizePath(p);
+            if (!string.IsNullOrEmpty(n))
+            {
+                roots.Add(n);
+            }
+        }
+
+        Add(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles));
+        Add(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86));
+        Add(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData));
+        Add(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+        Add(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+        Add(Environment.GetFolderPath(Environment.SpecialFolder.Desktop));
+        Add(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+        Add(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments));
+        Add(Path.GetTempPath());
+
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        Add(userProfile);
+        if (!string.IsNullOrWhiteSpace(userProfile))
+        {
+            Add(Path.Combine(userProfile, "Downloads"));
+        }
+
+        return roots;
+    }
+
+    public static bool IsSafeExclusionFolder(string? folder)
+    {
+        var full = TryNormalizePath(folder);
+        if (string.IsNullOrEmpty(full) || full.Length < 6)
+        {
             return false;
         }
+
+        var root = TryNormalizePath(Path.GetPathRoot(full));
+        if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        // Block %SystemRoot% and EVERY subfolder inside it (including System32, SysWOW64, etc.).
+        var winDir = TryNormalizePath(Environment.GetEnvironmentVariable("SystemRoot"));
+        if (!string.IsNullOrEmpty(winDir)
+            && (string.Equals(full, winDir, StringComparison.OrdinalIgnoreCase)
+                || full.StartsWith(winDir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
+        // Block sensitive roots (%ProgramFiles%, %ProgramFiles(x86)%, %ProgramData%, %USERPROFILE%,
+        // Desktop/Downloads/Documents, %TEMP%, %LOCALAPPDATA% root, %APPDATA% root).
+        foreach (var blocked in BuildBlockedExactRoots())
+        {
+            if (string.Equals(full, blocked, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     internal static IReadOnlyList<string> ResolveTargetFolders(TweakContext context)
@@ -1023,19 +1074,25 @@ public sealed class DefenderGameExclusionTweak : TweakBase
                 continue;
             }
 
-            var dir = Path.GetDirectoryName(exe.Trim().Trim('"'));
-            if (IsSafeExclusionFolder(dir) && seen.Add(dir!))
+            var cleaned = exe.Trim().Trim('"');
+            var dir = Path.GetDirectoryName(cleaned);
+            var normalizedDir = TryNormalizePath(dir);
+            if (!string.IsNullOrEmpty(normalizedDir) && IsSafeExclusionFolder(normalizedDir) && seen.Add(normalizedDir))
             {
-                list.Add(dir!);
+                list.Add(normalizedDir);
             }
         }
 
-        var shaderRoots = context.Options.ShaderRootsOverride ?? ShaderCacheTweak.DefaultRoots();
-        foreach (var root in shaderRoots)
+        var allowedShaderRoots = (context.Options.ShaderRootsOverride ?? ShaderCacheTweak.DefaultRoots())
+            .Select(TryNormalizePath)
+            .Where(p => !string.IsNullOrEmpty(p))
+            .ToList();
+
+        foreach (var root in allowedShaderRoots)
         {
-            if (IsSafeExclusionFolder(root) && Directory.Exists(root) && seen.Add(root))
+            if (IsSafeExclusionFolder(root) && Directory.Exists(root!) && seen.Add(root!))
             {
-                list.Add(root);
+                list.Add(root!);
             }
         }
 
@@ -1050,7 +1107,15 @@ public sealed class DefenderGameExclusionTweak : TweakBase
             return new TweakState(false, "Chưa có thư mục game hoặc shader cache để thêm ngoại lệ Defender");
         }
 
-        var existing = new HashSet<string>(context.Services.SystemCommands.GetDefenderExclusions(), StringComparer.OrdinalIgnoreCase);
+        var rawExclusions = context.Services.SystemCommands.GetDefenderExclusions();
+        if (rawExclusions is null)
+        {
+            return new TweakState(false, "Không đọc được danh sách ngoại lệ Windows Defender (Get-MpPreference thất bại)");
+        }
+
+        var existing = new HashSet<string>(
+            rawExclusions.Select(TryNormalizePath).Where(p => !string.IsNullOrEmpty(p))!,
+            StringComparer.OrdinalIgnoreCase);
         var covered = folders.Count(existing.Contains);
         return covered == folders.Count
             ? new TweakState(true, $"Đã thêm ngoại lệ Defender cho {covered}/{folders.Count} thư mục")
@@ -1058,23 +1123,33 @@ public sealed class DefenderGameExclusionTweak : TweakBase
     }
 
     private static string NormalizeFolderKey(string folder) =>
-        folder.Trim().Trim('"').TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        TryNormalizePath(folder) ?? folder.Trim().Trim('"').TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
     public override TweakSnapshot? CaptureSnapshot(TweakContext context)
     {
-        var snapshot = NewSnapshot();
         var folders = ResolveTargetFolders(context);
         if (folders.Count == 0)
         {
-            return snapshot;
+            return NewSnapshot();
         }
 
-        var existing = new HashSet<string>(context.Services.SystemCommands.GetDefenderExclusions(), StringComparer.OrdinalIgnoreCase);
+        var rawExclusions = context.Services.SystemCommands.GetDefenderExclusions();
+        if (rawExclusions is null)
+        {
+            // Never treat a Defender read failure as an empty list (would mis-record pre-existing user exclusions).
+            return null;
+        }
+
+        var snapshot = NewSnapshot();
+        var existing = new HashSet<string>(
+            rawExclusions.Select(TryNormalizePath).Where(p => !string.IsNullOrEmpty(p))!,
+            StringComparer.OrdinalIgnoreCase);
         foreach (var dir in folders)
         {
-            if (!existing.Contains(dir))
+            var normalized = NormalizeFolderKey(dir);
+            if (!existing.Contains(normalized))
             {
-                snapshot.Data[$"Dir:{NormalizeFolderKey(dir)}"] = "1";
+                snapshot.Data[$"Dir:{normalized}"] = "1";
             }
         }
 
@@ -1086,11 +1161,19 @@ public sealed class DefenderGameExclusionTweak : TweakBase
         var folders = ResolveTargetFolders(context);
         if (folders.Count == 0)
         {
-            return Result(TweakOutcome.Skipped, "Chưa có thư mục game (.exe) hoặc shader cache nào tồn tại để thêm ngoại lệ Defender.");
+            return Result(TweakOutcome.Skipped, "Chưa có thư mục game (.exe) hoặc shader cache hợp lệ nào để thêm ngoại lệ Defender.");
         }
 
         var cmd = context.Services.SystemCommands;
-        var existing = new HashSet<string>(cmd.GetDefenderExclusions(), StringComparer.OrdinalIgnoreCase);
+        var rawExclusions = cmd.GetDefenderExclusions();
+        if (rawExclusions is null)
+        {
+            return Result(TweakOutcome.Failed, "Không đọc được danh sách ngoại lệ Windows Defender hiện tại — hủy để tránh ghi đè hoặc mất danh sách gốc.");
+        }
+
+        var existing = new HashSet<string>(
+            rawExclusions.Select(TryNormalizePath).Where(p => !string.IsNullOrEmpty(p))!,
+            StringComparer.OrdinalIgnoreCase);
         var pending = folders.Where(f => !existing.Contains(f)).ToList();
         if (pending.Count == 0)
         {
@@ -1180,7 +1263,6 @@ public sealed class BloatServicesTweak : TweakBase
         "DiagTrack",
         "WerSvc",
         "PcaSvc",
-        "DusmSvc",
         "MapsBroker",
         "NvTelemetryContainer",
     };
@@ -1371,20 +1453,53 @@ public sealed class PerGameCfgTweak : TweakBase
 
     public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
 
-    private static IReadOnlyList<string> ResolveExeNames(TweakContext context) =>
-        context.Options.GameExecutablePaths
-            .Where(p => !string.IsNullOrWhiteSpace(p))
-            .Select(p => Path.GetFileName(p.Trim().Trim('"')))
-            .Where(name => !string.IsNullOrWhiteSpace(name) && name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+    private static IReadOnlyList<string> ResolveExeNames(TweakContext context, bool logSkipped = false)
+    {
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var raw in context.Options.GameExecutablePaths)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            var name = GameExeFilter.ExtractFileName(raw);
+            if (string.IsNullOrWhiteSpace(name) || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (GameExeFilter.IsGenericOrNonGameExe(name))
+            {
+                if (logSkipped)
+                {
+                    context.Log.Write(new LogEntry(
+                        DateTime.Now,
+                        LogLevel.Warning,
+                        $"Bỏ qua tiến trình không phải game (launcher/installer/app thường): {name}",
+                        TweakId));
+                }
+
+                continue;
+            }
+
+            if (seen.Add(name))
+            {
+                list.Add(name);
+            }
+        }
+
+        return list;
+    }
 
     public override TweakState GetCurrentState(TweakContext context)
     {
         var exes = ResolveExeNames(context);
         if (exes.Count == 0)
         {
-            return new TweakState(false, "Chưa chọn file game (.exe) nào trong danh sách Game");
+            return new TweakState(false, "Chưa chọn file game (.exe) hợp lệ nào trong danh sách Game");
         }
 
         var cmd = context.Services.SystemCommands;
@@ -1409,10 +1524,10 @@ public sealed class PerGameCfgTweak : TweakBase
 
     public override TweakResult Apply(TweakContext context, bool dryRun)
     {
-        var exes = ResolveExeNames(context);
+        var exes = ResolveExeNames(context, logSkipped: true);
         if (exes.Count == 0)
         {
-            return Result(TweakOutcome.Skipped, "Chưa chọn file game (.exe) nào trong danh sách Game — bỏ qua tắt CFG.");
+            return Result(TweakOutcome.Skipped, "Chưa chọn file game (.exe) hợp lệ nào trong danh sách Game — bỏ qua tắt CFG.");
         }
 
         var cmd = context.Services.SystemCommands;
@@ -1427,7 +1542,10 @@ public sealed class PerGameCfgTweak : TweakBase
             }
 
             pending.Add(exe);
-            changes.Add(new PlannedChange($"Exploit Protection CFG › {exe}", "Mặc định (Bật)", "Tắt (Disable CFG)"));
+            changes.Add(new PlannedChange(
+                $"Exploit Protection CFG › áp dụng cho mọi tiến trình tên {exe}",
+                "Mặc định (Bật)",
+                "Tắt (Disable CFG)"));
         }
 
         if (pending.Count == 0)
@@ -1496,17 +1614,60 @@ public sealed class VbsToggleTweak : TweakBase
     private static bool IsBcdOff(string? value) =>
         string.Equals(value?.Trim(), "off", StringComparison.OrdinalIgnoreCase);
 
+    private static readonly string[] PolicyManagedValueNames =
+    {
+        "EnableVirtualizationBasedSecurity",
+        "HVCIMATRequired",
+        "HypervisorEnforcedCodeIntegrity",
+    };
+
+    private static bool IsPolicyManaged(IRegistryAccess reg)
+    {
+        if (!reg.KeyExists(RegHive.LocalMachine, RegistryPaths.DeviceGuardPolicy))
+        {
+            return false;
+        }
+
+        return PolicyManagedValueNames.Any(name => reg.GetValue(RegHive.LocalMachine, RegistryPaths.DeviceGuardPolicy, name) is not null);
+    }
+
+    public static IReadOnlyList<string> DetectBlockingAntiCheats(IWindowsServiceController scm)
+    {
+        var detected = new List<string>();
+        if (scm.Exists("vgc") || scm.Exists("vgk"))
+        {
+            detected.Add("Riot Vanguard (vgc/vgk)");
+        }
+
+        if (scm.Exists("FACEIT"))
+        {
+            detected.Add("FACEIT AC");
+        }
+
+        return detected;
+    }
+
     public override TweakState GetCurrentState(TweakContext context)
     {
-        var bcd = context.Services.SystemCommands.ReadBcdValue(BcdKey);
         var reg = context.Services.Registry;
+        if (IsPolicyManaged(reg))
+        {
+            return new TweakState(false, "VBS/HVCI đang do chính sách quản lý (Group Policy / MDM)");
+        }
+
+        var bcd = context.Services.SystemCommands.ReadBcdValue(BcdKey);
         var vbs = reg.GetValue(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue)?.AsNumber;
         var hvci = reg.GetValue(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue)?.AsNumber;
 
-        var ok = IsBcdOff(bcd) && vbs == 0 && hvci == 0;
-        if (ok)
+        var configuredOff = IsBcdOff(bcd) && vbs == 0 && hvci == 0;
+        if (configuredOff)
         {
-            return new TweakState(true, "VBS/HVCI đã cấu hình tắt (cần khởi động lại nếu VBS vẫn đang chạy)");
+            if (context.Profile.VbsRunning || context.Profile.HvciRunning)
+            {
+                return new TweakState(false, "Đã cấu hình tắt VBS/HVCI — chờ khởi động lại hoặc bị khóa bởi chính sách/EFI");
+            }
+
+            return new TweakState(true, "VBS/HVCI đã tắt hoàn toàn");
         }
 
         var parts = new List<string>();
@@ -1531,7 +1692,7 @@ public sealed class VbsToggleTweak : TweakBase
     public override TweakSnapshot? CaptureSnapshot(TweakContext context)
     {
         var snapshot = NewSnapshot();
-        var bcd = context.Services.SystemCommands.ReadBcdValue(BcdKey);
+        var bcd = BcdValueHelper.NormalizeYesNo(context.Services.SystemCommands.ReadBcdValue(BcdKey));
         if (!string.IsNullOrWhiteSpace(bcd))
         {
             snapshot.Data["BcdVsmLaunchType"] = bcd;
@@ -1545,9 +1706,21 @@ public sealed class VbsToggleTweak : TweakBase
 
     public override TweakResult Apply(TweakContext context, bool dryRun)
     {
-        var cmd = context.Services.SystemCommands;
         var reg = context.Services.Registry;
+        if (IsPolicyManaged(reg))
+        {
+            return Result(TweakOutcome.Skipped, "VBS/HVCI đang do chính sách quản lý (Group Policy / MDM) — bỏ qua không ghi.");
+        }
 
+        var antiCheats = DetectBlockingAntiCheats(context.Services.ServiceController);
+        if (antiCheats.Count > 0 && !context.Options.ForceVbsWithAntiCheat)
+        {
+            return Result(
+                TweakOutcome.Skipped,
+                $"Phát hiện {string.Join(", ", antiCheats)} — tắt VBS/HVCI có thể chặn game hoặc báo VAN: RESTRICTION. Cần xác nhận bổ sung trước khi áp dụng.");
+        }
+
+        var cmd = context.Services.SystemCommands;
         var bcd = cmd.ReadBcdValue(BcdKey);
         var vbs = reg.GetValue(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue);
         var hvci = reg.GetValue(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue);
@@ -1582,19 +1755,41 @@ public sealed class VbsToggleTweak : TweakBase
             return Result(TweakOutcome.WouldApply, $"Sẽ cấu hình tắt VBS / Core Isolation ({changes.Count} mục, cần khởi động lại).", changes);
         }
 
-        if (needBcd && !cmd.SetBcdValue(BcdKey, "off"))
+        if (needBcd)
         {
-            return Result(TweakOutcome.Failed, "Không đặt được BCDEdit vsmlaunchtype = off — chưa thay đổi Registry.", changes);
+            if (!TrySuspendBitLockerIfNeeded(context, out var bitLockerError))
+            {
+                return Result(TweakOutcome.Failed, bitLockerError!, changes);
+            }
+
+            if (!cmd.SetBcdValue(BcdKey, "off"))
+            {
+                return Result(TweakOutcome.Failed, "Không đặt được BCDEdit vsmlaunchtype = off — chưa thay đổi Registry.", changes);
+            }
         }
 
-        if (needVbs)
+        try
         {
-            reg.SetValue(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue, RegValue.DWord(0));
+            if (needVbs)
+            {
+                reg.SetValue(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue, RegValue.DWord(0));
+            }
+
+            if (needHvci)
+            {
+                reg.SetValue(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue, RegValue.DWord(0));
+            }
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or SecurityException or IOException)
+        {
+            return Result(TweakOutcome.Failed, $"Không ghi được Registry DeviceGuard/HVCI: {ex.Message}", changes);
         }
 
-        if (needHvci)
+        var vbsReadBack = reg.GetValue(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue)?.AsNumber;
+        var hvciReadBack = reg.GetValue(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue)?.AsNumber;
+        if (vbsReadBack != 0 || hvciReadBack != 0)
         {
-            reg.SetValue(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue, RegValue.DWord(0));
+            return Result(TweakOutcome.Failed, "Ghi Registry DeviceGuard/HVCI chưa xác nhận được giá trị 0.", changes);
         }
 
         return Result(TweakOutcome.Applied, "Đã cấu hình tắt VBS / HVCI (cần khởi động lại; nếu máy khóa EFI hãy tắt thêm trong Windows Security).", changes);
@@ -1602,6 +1797,11 @@ public sealed class VbsToggleTweak : TweakBase
 
     public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
     {
+        if (!TrySuspendBitLockerIfNeeded(context, out var bitLockerError))
+        {
+            return Result(TweakOutcome.Failed, bitLockerError!);
+        }
+
         var reg = context.Services.Registry;
         for (var i = snapshot.Registry.Count - 1; i >= 0; i--)
         {
@@ -1609,10 +1809,13 @@ public sealed class VbsToggleTweak : TweakBase
         }
 
         var cmd = context.Services.SystemCommands;
+        var normalizedPrev = snapshot.Data.TryGetValue("BcdVsmLaunchType", out var prev)
+            ? BcdValueHelper.NormalizeYesNo(prev)
+            : null;
         bool bcdOk;
-        if (snapshot.Data.TryGetValue("BcdVsmLaunchType", out var prev) && !string.IsNullOrWhiteSpace(prev))
+        if (!string.IsNullOrWhiteSpace(normalizedPrev))
         {
-            bcdOk = cmd.SetBcdValue(BcdKey, prev);
+            bcdOk = cmd.SetBcdValue(BcdKey, normalizedPrev);
         }
         else
         {
@@ -1624,5 +1827,113 @@ public sealed class VbsToggleTweak : TweakBase
             : Result(TweakOutcome.Failed, "Đã khôi phục Registry nhưng không đặt lại được BCDEdit vsmlaunchtype.");
     }
 
-    public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
+    public override bool Verify(TweakContext context)
+    {
+        var reg = context.Services.Registry;
+        if (IsPolicyManaged(reg))
+        {
+            return false;
+        }
+
+        var bcd = context.Services.SystemCommands.ReadBcdValue(BcdKey);
+        var vbs = reg.GetValue(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue)?.AsNumber;
+        var hvci = reg.GetValue(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue)?.AsNumber;
+        return IsBcdOff(bcd) && vbs == 0 && hvci == 0;
+    }
+
+    private bool TrySuspendBitLockerIfNeeded(TweakContext context, out string? error)
+    {
+        error = null;
+        var cmd = context.Services.SystemCommands;
+        if (cmd.IsSystemDriveBitLockerProtected() != true)
+        {
+            return true;
+        }
+
+        context.Log.Write(new LogEntry(
+            DateTime.Now,
+            LogLevel.Info,
+            "Đang tạm dừng BitLocker trên ổ hệ điều hành cho 1 lần khởi động lại trước khi ghi BCD...",
+            Id));
+        if (!cmd.SuspendSystemDriveBitLocker(1))
+        {
+            error = "Ổ hệ điều hành đang bật BitLocker nhưng không tạm dừng được cho 1 lần khởi động lại — hủy ghi BCD để tránh yêu cầu Recovery Key.";
+            return false;
+        }
+
+        return true;
+    }
+}
+
+/// <summary>
+/// OS-agnostic executable filename helper &amp; filter skipping generic launchers, installers,
+/// and non-game applications for per-exe tweaks (H3: sys.cfg.game &amp; gpu.nvdrs.rbar).
+/// </summary>
+internal static class GameExeFilter
+{
+    public static string ExtractFileName(string path)
+    {
+        var trimmed = path.Trim().Trim('"');
+        var lastSep = trimmed.LastIndexOfAny(new[] { '\\', '/' });
+        return lastSep >= 0 ? trimmed[(lastSep + 1)..] : trimmed;
+    }
+
+    public static bool IsGenericOrNonGameExe(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            return true;
+        }
+
+        var name = ExtractFileName(fileName);
+        if (string.Equals(name, "launcher.exe", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("setup", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("update", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("unins", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return ProcessBoostRules.IsKnownNonGameApp(name) || ProcessBoostRules.IsProtectedProcess(name);
+    }
+}
+
+/// <summary>
+/// Platform-neutral localized BCD Yes/No normalizer matching <c>WindowsSystemCommandService.NormalizeBcdYesNo</c>
+/// so tweak classes stay CA1416-clean on platform-neutral <c>net8.0</c>.
+/// </summary>
+internal static class BcdValueHelper
+{
+    private static readonly HashSet<string> Affirmative = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "yes", "true", "1", "có", "ja", "oui", "sí", "si", "sim", "да", "はい", "是",
+    };
+
+    private static readonly HashSet<string> Negative = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "no", "false", "0", "không", "nein", "non", "não", "nao", "нет", "いいえ", "否",
+    };
+
+    public static string? NormalizeYesNo(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var trimmed = raw.Trim();
+        if (Affirmative.Contains(trimmed))
+        {
+            return "yes";
+        }
+
+        if (Negative.Contains(trimmed))
+        {
+            return "no";
+        }
+
+        return trimmed.ToLowerInvariant();
+    }
+
+    public static bool IsAffirmative(string? raw) => NormalizeYesNo(raw) == "yes";
 }

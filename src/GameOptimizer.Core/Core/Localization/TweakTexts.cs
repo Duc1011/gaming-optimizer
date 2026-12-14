@@ -93,8 +93,8 @@ public static class TweakTexts
 
         ["gpu.nvdrs.perf"] = new(
             "NVIDIA DRS · Tối ưu lọc texture, Low Latency & P0",
-            "Cấu hình hồ sơ gốc NVIDIA qua NVAPI DRS: Texture Filtering Quality = High Performance (đánh đổi nhẹ độ sắc texture xa lấy hiệu năng), bật Anisotropic/Trilinear opt & Threaded Optimization, Low Latency Mode On, tắt CUDA Force P2 State (giữ xung VRAM P0). Không đụng file game, an toàn với Anti-Cheat.",
-            "NVAPI DRS Base Profile: QUALITY_ENHANCEMENTS_ID (0x00CE2691) = 0x14, PS_TEXFILTER_ANISO_OPTS2_ID (0x00E73211) = 1, PS_TEXFILTER_BILINEAR_IN_ANISO_ID (0x0084CD70) = 1, PS_TEXFILTER_NO_NEG_LODBIAS_ID (0x0019BB68) = 1, OGL_THREAD_CONTROL_ID (0x20C1221E) = 1, PRERENDERLIMIT_ID (0x007BA09E) = 1, CUDA_FORCE_P2_STATE (0x50166C5E) = 0. Khôi phục: trả đúng giá trị gốc hoặc RestoreBaseProfileDefault."),
+            "Cấu hình hồ sơ gốc NVIDIA qua NVAPI DRS: Texture Filtering Quality = High Performance (giảm chất lượng texture để đổi lấy hiệu năng), bật tối ưu Anisotropic/Trilinear & Threaded Optimization, Low Latency Mode On, tắt CUDA Force P2 State (giữ xung VRAM P0). Không đụng file game, an toàn với Anti-Cheat.",
+            "NVAPI DRS Base Profile: QUALITY_ENHANCEMENTS_ID (0x00CE2691) = 0x14 (High Performance — giảm chất lượng texture), PS_TEXFILTER_ANISO_OPTS2_ID (0x00E73211) = 1, PS_TEXFILTER_BILINEAR_IN_ANISO_ID (0x0084CD70) = 1, PS_TEXFILTER_DISABLE_TRILIN_SLOPE_ID (0x002ECAF2) = 0 (Trilinear Optimization On), PS_TEXFILTER_NO_NEG_LODBIAS_ID (0x0019BB68) = 1, OGL_THREAD_CONTROL_ID (0x20C1221E) = 1, PRERENDERLIMIT_ID (0x007BA09E) = 1, CUDA_FORCE_P2_STATE (0x50166C5E) = 0. Khôi phục: trả đúng giá trị gốc hoặc RestoreBaseProfileDefault."),
 
         ["gpu.nvdrs.rbar"] = new(
             "NVIDIA DRS · Ép bật Resizable BAR theo game (Nâng cao)",
@@ -187,13 +187,13 @@ public static class TweakTexts
 
         ["sys.services"] = new(
             "Tắt dịch vụ nền không cần thiết (Telemetry / SysMain)",
-            "Chuyển các dịch vụ nền gây spike CPU/đĩa (DiagTrack, WerSvc, PcaSvc, MapsBroker, NvTelemetryContainer; chỉ tắt SysMain trên SSD ≥16 GB RAM, cấm trên HDD) sang Disabled/Manual. TUYỆT ĐỐI không chạm Anti-Cheat, Windows Update hay Xbox*.",
-            "Win32 advapi32 Service Control Manager (ChangeServiceConfigW / ControlService): sao lưu StartType & trạng thái chạy gốc của từng dịch vụ và khôi phục nguyên trạng 100%."),
+            "Chuyển các dịch vụ nền gây spike CPU/đĩa (DiagTrack, WerSvc, PcaSvc, MapsBroker, NvTelemetryContainer; chỉ tắt SysMain trên SSD ≥16 GB RAM, cấm trên HDD) sang Disabled/Manual. Lưu ý: tắt WerSvc sẽ mất báo cáo crash game. TUYỆT ĐỐI không chạm Anti-Cheat, Windows Update hay Xbox*.",
+            "Win32 advapi32 Service Control Manager (ChangeServiceConfigW / ControlService): sao lưu StartType & trạng thái chạy gốc của từng dịch vụ (DiagTrack, WerSvc, PcaSvc, MapsBroker, NvTelemetryContainer, SysMain trên SSD ≥16 GB) và khôi phục nguyên trạng 100%."),
 
         ["sys.cfg.game"] = new(
             "Tắt Control Flow Guard (CFG) theo từng Game (DX12)",
-            "Tắt kiểm tra CFG chỉ riêng cho file .exe game bạn chọn (KHÔNG tắt toàn hệ thống) — khắc phục giật khung hình biên dịch pipeline DX12 trên một số game UE4/UE5 (+5–15% 1% Low ở game bị ảnh hưởng). Lưu ý: giảm nhẹ lớp bảo vệ exploit cho riêng .exe game đó.",
-            "PowerShell: Set-ProcessMitigation -Name '<game.exe>' -Disable CFG (khôi phục: -Reset CFG). Chỉ áp dụng cho danh sách game người dùng chọn."),
+            "Tắt kiểm tra CFG cho tên tệp .exe game bạn chọn (KHÔNG tắt toàn hệ thống; lưu ý Windows áp dụng cho mọi tiến trình cùng tên .exe) — khắc phục giật khung hình biên dịch pipeline DX12 trên một số game UE4/UE5. Giảm nhẹ lớp bảo vệ exploit cho tên .exe đó.",
+            "PowerShell: Set-ProcessMitigation -Name '<game.exe>' -Disable CFG (khôi phục: -Remove -Disable CFG). Lưu ý: Windows IFEO áp dụng cho mọi tiến trình cùng tên .exe."),
 
         ["sys.vbs.off"] = new(
             "Tắt VBS / Core Isolation (HVCI — Nâng cao, Rủi ro Anti-Cheat)",

@@ -22,6 +22,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
     private const int MaxLogLines = 3000;
     private const string GameGpuPrefTweakId = "gpu.gamepref";
+    private const string VbsToggleTweakId = "sys.vbs.off";
+    private const string SearchServiceName = "WSearch";
 
     private readonly Dispatcher _dispatcher;
     private readonly AppServices _app;
@@ -107,6 +109,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _suppressBoostSetter = true;
             IsBoostOn = _app.Boost.IsActive;
             _suppressBoostSetter = false;
+
+            if (_state.WSearchPausedByApp != _app.Boost.IsSearchServicePaused)
+            {
+                _state.WSearchPausedByApp = _app.Boost.IsSearchServicePaused;
+                SaveState();
+            }
+
             RefreshBoostStatus();
             if (_statesLoaded)
             {
@@ -238,7 +247,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public bool HasHardwareAdvisories => HardwareAdvisories.Count > 0;
 
     public string HardwareAdvisoriesHeader =>
-        $"⚠ PHÁT HIỆN {HardwareAdvisories.Count} NGHẼN PHẦN CỨNG / BIOS — CÓ THỂ MẤT 10–35% FPS";
+        $"⚠ Cảnh báo cấu hình phần cứng / BIOS ảnh hưởng FPS ({HardwareAdvisories.Count})";
 
     public bool IsHardwareAdvisoriesExpanded
     {
@@ -393,6 +402,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
         }
     }
+
+    public bool IsTimerResolutionToggleEnabled =>
+        !(_profile is { Os.Build: >= 22000 } && !(_latestSnapshot?.GlobalTimerResolutionEnabled ?? _profile.GlobalTimerResolutionEnabled));
+
+    public string TimerToggleLabel =>
+        IsTimerResolutionToggleEnabled ? Res("Str.Tools.TimerRes") : Res("Str.Tools.TimerResNeedGlobal");
 
     public bool EnableTimerResolution
     {
@@ -695,6 +710,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             FillHardware(_profile);
             OnPropertyChanged(nameof(IsDualGpu));
             OnPropertyChanged(nameof(GamePrefBadgeText));
+            NotifyTimerToggleAvailability();
             HasBackup = _app.Orchestrator.Backup.HasBackup;
             CreateRestorePoint = !HasBackup;
             await LoadPersistedStateAsync();
@@ -737,6 +753,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             var before = await CaptureAsync(includeNetworkPing: false);
             _baselineSnapshot = before;
             _latestSnapshot = before;
+            NotifyTimerToggleAvailability();
             UpdateMetricsTable(before, after: null);
             UpdateFpsHealthBanner(before);
             if (before.HardwareAdvisories.Count > 0)
@@ -824,6 +841,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _app.Log.Info("Hạ chế độ (Esports → Cân bằng / Siêu mát) không cần khởi động lại: mục đã gỡ sẽ tự hết hiệu lực ở lần khởi động lại máy tới.");
         }
 
+        if (_state.WSearchPausedByApp)
+        {
+            var sc = _app.System.ServiceController;
+            var recovered = await Task.Run(() =>
+            {
+                try
+                {
+                    return sc.Start(SearchServiceName, TimeSpan.FromSeconds(5));
+                }
+                catch
+                {
+                    return false;
+                }
+            });
+            _state.WSearchPausedByApp = false;
+            _app.Log.Info(recovered
+                ? "Phục hồi sau phiên tắt đột ngột: đã khởi động lại dịch vụ Windows Search (WSearch)."
+                : "Phát hiện cờ tạm dừng WSearch từ phiên trước (đã xóa cờ; WSearch đã chạy hoặc bị tắt bởi người dùng).");
+        }
+
         var status = RebootTracker.Evaluate(_state, boot, out var changed);
         ApplyRebootStatus(status);
         if (status == RebootStatus.Completed && changed)
@@ -880,9 +917,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         StopAfterburnerPolling();
+        _app.Dispose();
+        _state.WSearchPausedByApp = _app.Boost.IsSearchServicePaused;
         AppStateRecorder.CaptureOptions(_state, _options);
         SaveState();
-        _app.Dispose();
     }
 
     // ---------------------------------------------------------------- actions
@@ -921,6 +959,42 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 if (answer != MessageBoxResult.Yes)
                 {
                     return;
+                }
+            }
+
+            _options.ForceVbsWithAntiCheat = false;
+            if (!dryRun && selected.Any(p => p.Tweak.Id == VbsToggleTweakId))
+            {
+                var detectedAntiCheats = await Task.Run(() =>
+                {
+                    var found = new List<string>();
+                    var sc = _app.System.ServiceController;
+                    if (sc.Exists("vgc") || sc.Exists("vgk"))
+                    {
+                        found.Add("Riot Vanguard (Valorant / LoL)");
+                    }
+
+                    if (sc.Exists("FACEIT"))
+                    {
+                        found.Add("FACEIT Anti-Cheat");
+                    }
+
+                    return found;
+                });
+
+                if (detectedAntiCheats.Count > 0)
+                {
+                    var acAnswer = MessageBox.Show(
+                        $"CẢNH BÁO ANTI-CHEAT — Phát hiện trên máy:\n• {string.Join("\n• ", detectedAntiCheats)}\n\nTắt VBS / Memory Integrity (HVCI) có thể khiến FACEIT AC từ chối chạy và Riot Vanguard báo lỗi VAN: RESTRICTION!\n\nBạn vẫn chắc chắn muốn tắt VBS / HVCI?",
+                        Res("Str.AppTitle"),
+                        MessageBoxButton.YesNo,
+                        MessageBoxImage.Warning);
+                    if (acAnswer != MessageBoxResult.Yes)
+                    {
+                        return;
+                    }
+
+                    _options.ForceVbsWithAntiCheat = true;
                 }
             }
 
@@ -964,6 +1038,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         finally
         {
+            _options.ForceVbsWithAntiCheat = false;
             IsBusy = false;
             BusyText = string.Empty;
             Progress = 0;
@@ -1021,6 +1096,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         finally
         {
+            _options.ForceVbsWithAntiCheat = false;
             IsBusy = false;
             BusyText = string.Empty;
             Progress = 0;
@@ -1191,9 +1267,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         PresetDescription = preset switch
         {
             UserPreset.Cool => "Siêu mát = Cân bằng + tắt Turbo Boost CPU khi cắm sạc (laptop): máy mát & êm nhất, game nặng CPU có thể giảm FPS. Tự gỡ các mục chỉ dành cho Esports nếu đang bật — không cần khởi động lại.",
-            UserPreset.Balanced => "Cân bằng: tinh chỉnh Windows an toàn (GameDVR, Tối ưu Game Cửa sổ, hiệu ứng giao diện, MMCSS, tắt tác vụ Telemetry định kỳ). Khi chuyển từ Siêu mát, app trả Turbo Boost về giá trị gốc.",
-            UserPreset.Competitive => "Esports thêm các mục hiệu năng theo phần cứng: Power Plan, Core Parking (desktop), PCIe ASPM, tắt ngủ sâu NVMe (NOPPME), AMD ULPS & AMD Large Page. Hồ sơ theo game quản lý trong NVIDIA App hoặc Tùy chỉnh.",
-            _ => "Tùy chỉnh (Custom): bật/tắt chi tiết từng mục, gồm NVAPI DRS, ngoại lệ Defender, dịch vụ nền, nén RAM/Large Pages, HAGS, MPO, mạng và các mục Chuyên sâu (VBS/HVCI, CPU Mitigations, Dynamic Tick, IRQ Affinity).",
+            UserPreset.Balanced => "Cân bằng: tinh chỉnh Windows an toàn (GameDVR, Tối ưu Game Cửa sổ, hiệu ứng giao diện, MMCSS). Khi chuyển từ Siêu mát, app trả Turbo Boost về giá trị gốc.",
+            UserPreset.Competitive => "Esports thêm các mục hiệu năng theo phần cứng: Power Plan, Core Parking (desktop), PCIe ASPM và AMD ULPS. Hồ sơ theo game quản lý trong NVIDIA App hoặc Tùy chỉnh.",
+            _ => "Tùy chỉnh (Custom): bật/tắt chi tiết từng mục, gồm tác vụ Telemetry định kỳ, NVMe NOPPME, AMD Large Page, NVAPI DRS, ngoại lệ Defender, dịch vụ nền, nén RAM/Large Pages, HAGS, MPO, mạng và các mục Chuyên sâu (VBS/HVCI, CPU Mitigations, Dynamic Tick, IRQ Affinity).",
         };
 
         ApplyPlanToItems();
@@ -1379,8 +1455,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         _statesLoaded = true;
+        NotifyTimerToggleAvailability();
         UpdateProgressUi();
         await CheckPowerDriftAsync();
+    }
+
+    private void NotifyTimerToggleAvailability()
+    {
+        OnPropertyChanged(nameof(IsTimerResolutionToggleEnabled));
+        OnPropertyChanged(nameof(TimerToggleLabel));
     }
 
     // ---------------------------------------------------------------- diagnostics & health banners
@@ -1404,6 +1487,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _latestSnapshot = after;
             _afterSnapshot = after;
             _baselineSnapshot ??= after;
+            NotifyTimerToggleAvailability();
             UpdateFpsHealthBanner(after);
             RefreshBoostStatus();
             await RefreshStatesAsync();
@@ -1516,9 +1600,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         var timerStatus = boost.IsTimerHeld
             ? "Timer 0.5 ms: Đang giữ"
-            : EnableTimerResolution
-                ? (_profile?.OnBattery == true ? "Timer 0.5 ms: Tạm nghỉ (đang dùng pin)" : "Timer 0.5 ms: Đang bật (0.5 ms)")
-                : "Timer: Mặc định";
+            : !IsTimerResolutionToggleEnabled
+                ? "Timer 0.5 ms: Cần Global Timer (Win11)"
+                : EnableTimerResolution
+                    ? (_profile?.OnBattery == true ? "Timer 0.5 ms: Tạm nghỉ (đang dùng pin)" : "Timer 0.5 ms: Đang bật (0.5 ms)")
+                    : "Timer: Mặc định";
 
         var parts = new List<string>
         {

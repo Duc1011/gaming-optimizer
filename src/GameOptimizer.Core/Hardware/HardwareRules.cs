@@ -16,6 +16,11 @@ public static class HardwareRules
     private static readonly Regex AmdHags = new(@"\bRX\s?(7|9)\d{3}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex IntelDiscreteArc = new(@"Arc(\(TM\))?\s*[AB]\d{3}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex AmdDiscrete = new(@"\bRX\b|\bPro W|\bVega (56|64)\b|Radeon VII", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex IntelCoreISeries = new(@"\bi[3579][-\s](\d{3,5})\w*", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex IntelModernNonI = new(@"\bCore(?:\(TM\))?\s+(?:Ultra|[357])\b|\bN\d{3}\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex IntelModernXeon = new(@"\bXeon\b.*?\b(?:W\d-(?:24|25|34|35)\d{2}|(?:84|85|64|65|54|55|44|45)\d{2})\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex AmdRyzenModel = new(@"\bRyzen\b.*?\b(\d{4})([A-Za-z]*)\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static readonly Regex AmdLegacyOther = new(@"\b(?:FX-|Athlon\b|A(?:4|6|8|10|12)-|Threadripper\s+[123]\d{3})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly int[] LaptopChassis = { 8, 9, 10, 11, 12, 14, 18, 21, 30, 31, 32 };
     private static readonly int[] DesktopChassis = { 3, 4, 5, 6, 7, 13, 15, 16, 24, 35, 36 };
@@ -33,6 +38,70 @@ public static class HardwareRules
     public static bool IsX3D(string cpuName) => cpuName.Contains("X3D", StringComparison.OrdinalIgnoreCase);
 
     public static bool IsDualCcdX3D(string cpuName) => DualCcdX3D.IsMatch(cpuName);
+
+    /// <summary>
+    /// True ONLY for older architectures where software Spectre/Meltdown mitigations carry measurable gaming overhead:
+    /// Intel Core &lt;= 11th Gen (and legacy pre-12th Pentium/Celeron/Xeon) and AMD Zen 1 / Zen+ / Zen 2
+    /// (Ryzen 1000–3000, Ryzen 4000 mobile, and Zen 2 Lucienne 5300U/5500U/5700U).
+    /// Returns false for modern CPUs (Intel 12th–15th Gen / Core Ultra, AMD Zen 3/3+/4/5 including Ryzen 6800H / 5600X / 7000–9000).
+    /// </summary>
+    public static bool IsLegacyMitigationCpu(CpuInfo cpu)
+    {
+        if (cpu.IsHybrid || cpu.IsX3D || string.IsNullOrWhiteSpace(cpu.Name))
+        {
+            return false;
+        }
+
+        var name = cpu.Name;
+        if (cpu.Vendor == CpuVendor.Intel)
+        {
+            if (IntelModernNonI.IsMatch(name))
+            {
+                return false;
+            }
+
+            var coreMatch = IntelCoreISeries.Match(name);
+            if (coreMatch.Success && int.TryParse(coreMatch.Groups[1].Value, out var model))
+            {
+                return model < 12000;
+            }
+
+            if (name.Contains("Xeon", StringComparison.OrdinalIgnoreCase))
+            {
+                return !IntelModernXeon.IsMatch(name);
+            }
+
+            return name.Contains("Core(TM)2", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("Core 2", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("Pentium", StringComparison.OrdinalIgnoreCase)
+                || name.Contains("Celeron", StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (cpu.Vendor == CpuVendor.Amd)
+        {
+            if (name.Contains("Ryzen AI", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var ryzenMatch = AmdRyzenModel.Match(name);
+            if (ryzenMatch.Success && int.TryParse(ryzenMatch.Groups[1].Value, out var model))
+            {
+                if (model is >= 1000 and < 5000)
+                {
+                    return true;
+                }
+
+                // Zen 2 Lucienne mobile SKUs inside the 5000 series; all other 5000+ (5600X, 5800H, 6800H, 7000–9000) are Zen 3+.
+                var suffix = ryzenMatch.Groups[2].Value;
+                return (model is 5300 or 5500 or 5700) && suffix.Equals("U", StringComparison.OrdinalIgnoreCase);
+            }
+
+            return AmdLegacyOther.IsMatch(name);
+        }
+
+        return false;
+    }
 
     public static CpuVendor CpuVendorFrom(string vendorIdentifier, string name)
     {

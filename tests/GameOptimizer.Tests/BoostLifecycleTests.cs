@@ -261,12 +261,102 @@ public sealed class BoostLifecycleTests
     }
 
     [Test]
-    public void ExpandedBackgroundHogs_IncludesDiscordAndShapr3d()
+    public void ExpandedBackgroundHogs_VoiceAppsAndNvBroadcastRules()
     {
-        Assert.True(ProcessBoostRules.IsBackgroundHog("discord"), "discord recognized as background hog");
         Assert.True(ProcessBoostRules.IsBackgroundHog("shapr3d"), "shapr3d recognized as background hog");
         Assert.True(ProcessBoostRules.IsBackgroundHog("Shapr3D.exe"), "case/extension normalized");
         Assert.False(ProcessBoostRules.IsBackgroundHog("vgc"), "anti-cheat never treated as hog");
+
+        // M4: nvbroadcast must NOT be throttled (neither hog nor voice app).
+        Assert.False(ProcessBoostRules.IsBackgroundHog("nvbroadcast"), "nvbroadcast excluded from hogs");
+        Assert.False(ProcessBoostRules.IsVoiceApp("nvbroadcast"), "nvbroadcast excluded from voice apps");
+        Assert.False(ProcessBoostRules.IsThrottleCandidate("nvbroadcast"), "nvbroadcast never throttled");
+
+        // M4: discord, telegram, slack are VoiceApps (not full hogs).
+        foreach (var voice in new[] { "discord", "telegram", "slack" })
+        {
+            Assert.False(ProcessBoostRules.IsBackgroundHog(voice), $"{voice} not in full hogs");
+            Assert.True(ProcessBoostRules.IsVoiceApp(voice), $"{voice} in VoiceApps");
+            Assert.True(ProcessBoostRules.IsThrottleCandidate(voice), $"{voice} eligible for light priority-only throttle");
+        }
+    }
+
+    [Test]
+    public void VoiceApps_ReceiveOnlyBelowNormalPriority_NeverEcoQosIoOrPage_AndRestoreCleanly()
+    {
+        var processes = new FakeProcessBoost
+        {
+            Foreground = new ForegroundProcessInfo(10, "wwm", null, false, 2048),
+            CpuSetTopology = new CpuSetTopology(new uint[] { 0x100, 0x101 }, new uint[] { 0x110 }, "Hybrid"),
+        };
+        processes.Running.Add(new BackgroundCpuSample(30, "discord", Identity: 30, CpuTicks: 0));
+        processes.Running.Add(new BackgroundCpuSample(31, "nvbroadcast", Identity: 31, CpuTicks: 0));
+        processes.IoPriorities[30] = ProcessBoostRules.IoPriorityNormal;
+        processes.PagePriorities[30] = ProcessBoostRules.PagePriorityNormal;
+
+        using var boost = new GamingBoostService(new FakeNative(), NullLogSink.Instance, processes)
+        {
+            EnableBackgroundThrottle = true,
+            EnableCpuSetPinning = true,
+        };
+        var now = DateTime.UtcNow;
+        boost.Start();
+        boost.CheckOnce(now);
+
+        processes.Running[0] = processes.Running[0] with { CpuTicks = TimeSpan.FromSeconds(2).Ticks };
+        processes.Running[1] = processes.Running[1] with { CpuTicks = TimeSpan.FromSeconds(2).Ticks };
+        boost.CheckOnce(now.AddSeconds(3));
+
+        // Discord gets ONLY BELOW_NORMAL — never EcoQoS, never I/O VeryLow, never Page VeryLow, never E-Core pin.
+        Assert.Equal(ProcessBoostRules.BelowNormalPriorityClass, processes.Priorities[30], "discord priority lowered to BelowNormal");
+        Assert.Equal<bool?>(null, processes.EcoQos.GetValueOrDefault(30), "discord EcoQoS untouched");
+        Assert.Equal(ProcessBoostRules.IoPriorityNormal, processes.IoPriorities[30], "discord I/O priority untouched");
+        Assert.Equal(ProcessBoostRules.PagePriorityNormal, processes.PagePriorities[30], "discord Page priority untouched");
+        Assert.False(processes.DefaultCpuSets.ContainsKey(30), "discord CPU Sets untouched");
+
+        // nvbroadcast is completely untouched.
+        Assert.False(processes.Priorities.ContainsKey(31), "nvbroadcast untouched");
+
+        // Restore on Stop.
+        boost.Stop();
+        Assert.Equal(ProcessBoostRules.NormalPriorityClass, processes.Priorities[30], "discord priority restored on Stop");
+    }
+
+    [Test]
+    public void WSearchStopFailure_DoesNotRetryEveryTick_AndAppStatePersistsFlag()
+    {
+        var processes = CreateProcesses();
+        var services = new FakeServiceController { FailStop = true }
+            .Seed("WSearch", GameOptimizer.Core.Contracts.WindowsServiceStartType.Automatic, running: true);
+        using var boost = new GamingBoostService(new FakeNative(), NullLogSink.Instance, processes, services)
+        {
+            EnableServicePause = true,
+        };
+
+        var now = DateTime.UtcNow;
+        boost.Start();
+        boost.CheckOnce(now);
+        boost.CheckOnce(now.AddSeconds(3));
+        boost.CheckOnce(now.AddSeconds(6));
+        Assert.Equal(1, services.StopCalls, "failed WSearch stop must not retry every 3s in the same session");
+        Assert.False(boost.IsSearchServicePaused);
+
+        // AppState.WSearchPausedByApp round-trips via JSON.
+        var dir = Path.Combine(Path.GetTempPath(), "GoWSearchTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new JsonAppStateStore(Path.Combine(dir, "state.json"));
+            store.Save(new AppState { WSearchPausedByApp = true });
+            var reloaded = store.Load();
+            Assert.True(reloaded.WSearchPausedByApp, "WSearchPausedByApp survives JSON round-trip");
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
     }
 
     private static void SampleBusyBrowser(GamingBoostService boost, FakeProcessBoost processes, DateTime now)

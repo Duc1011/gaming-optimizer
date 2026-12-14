@@ -64,8 +64,11 @@ public sealed class DeepFpsTweaksTests
         var snap = tweak.CaptureSnapshot(ctx)!;
         var applied = tweak.Apply(ctx, dryRun: false);
         Assert.Equal(TweakOutcome.Applied, applied.Outcome, applied.Message);
-        Assert.True(tweak.Verify(ctx), "all 7 DRS settings verified");
+        Assert.True(tweak.Verify(ctx), "all 8 DRS settings verified");
+        Assert.Equal(RiskLevel.Moderate, tweak.RiskLevel, "M6: RiskLevel raised to Moderate");
         Assert.Equal(NvApiConstants.QualityEnhancementsHighPerformance, env.NvApi.BaseSettings[NvApiConstants.QualityEnhancementsId]);
+        Assert.Equal(1u, env.NvApi.BaseSettings[NvApiConstants.TexFilterBilinearInAnisoId], "M6: 0x0084CD70 = 1 (Aniso filter opt On)");
+        Assert.Equal(0u, env.NvApi.BaseSettings[NvApiConstants.TexFilterDisableTrilinSlopeId], "M6: 0x002ECAF2 = 0 (inverted: Trilinear opt On)");
         Assert.Equal(0u, env.NvApi.BaseSettings[NvApiConstants.CudaForceP2StateId]);
 
         var reverted = tweak.Revert(ctx, snap);
@@ -195,14 +198,54 @@ public sealed class DeepFpsTweaksTests
     // ------------------------------------------------------------------ 5. cpu.mitigations
 
     [Test]
-    public void CpuMitigations_CustomOnly_DryRun_ApplyVerifyRevert()
+    public void CpuMitigations_LegacyCpuGuard_CustomOnly_DryRun_ApplyVerifyRevert()
     {
         var tweak = new CpuMitigationsTweak();
         Assert.Equal(PresetLevel.CustomOnly, tweak.MinPreset);
         Assert.Equal(RiskLevel.Advanced, tweak.RiskLevel);
         Assert.True(tweak.RequiresReboot);
 
-        using var env = new TestEnvironment();
+        // M1: Modern CPUs (including Ryzen 7 6800H) must return Unsupported; legacy CPUs Supported.
+        var legacyCases = new[]
+        {
+            ("Intel(R) Core(TM) i7-8700K CPU @ 3.70GHz", CpuVendor.Intel, false),
+            ("11th Gen Intel(R) Core(TM) i5-11400F @ 2.60GHz", CpuVendor.Intel, false),
+            ("AMD Ryzen 5 2600 Six-Core Processor", CpuVendor.Amd, false),
+            ("AMD Ryzen 5 3600 6-Core Processor", CpuVendor.Amd, false),
+            ("AMD Ryzen 7 4800H with Radeon Graphics", CpuVendor.Amd, false),
+            ("AMD Ryzen 3 5300U with Radeon Graphics", CpuVendor.Amd, false),
+            ("AMD Ryzen 5 5500U with Radeon Graphics", CpuVendor.Amd, false),
+            ("AMD Ryzen 7 5700U with Radeon Graphics", CpuVendor.Amd, false),
+        };
+        foreach (var (name, vendor, hybrid) in legacyCases)
+        {
+            var cpu = new CpuInfo(name, vendor, 6, 12, hybrid, false, false);
+            Assert.True(GameOptimizer.Hardware.HardwareRules.IsLegacyMitigationCpu(cpu), $"expected legacy true for {name}");
+        }
+
+        var modernCases = new[]
+        {
+            ("12th Gen Intel(R) Core(TM) i5-12400F", CpuVendor.Intel, false),
+            ("Intel(R) Core(TM) i9-14900K", CpuVendor.Intel, true),
+            ("Intel(R) Core(TM) Ultra 7 265K", CpuVendor.Intel, true),
+            ("AMD Ryzen 7 6800H with Radeon Graphics", CpuVendor.Amd, false),
+            ("AMD Ryzen 5 5600X 6-Core Processor", CpuVendor.Amd, false),
+            ("AMD Ryzen 7 5800H with Radeon Graphics", CpuVendor.Amd, false),
+            ("AMD Ryzen 7 7800X3D 8-Core Processor", CpuVendor.Amd, false),
+            ("AMD Ryzen 7 9800X3D 8-Core Processor", CpuVendor.Amd, false),
+        };
+        foreach (var (name, vendor, hybrid) in modernCases)
+        {
+            var cpu = new CpuInfo(name, vendor, 8, 16, hybrid, false, false);
+            Assert.False(GameOptimizer.Hardware.HardwareRules.IsLegacyMitigationCpu(cpu), $"expected legacy false for {name}");
+        }
+
+        Assert.False(tweak.IsSupported(Profiles.RyzenLaptop(onBattery: false)).Supported, "Ryzen 7 6800H must be unsupported");
+
+        var legacyDesktop = DesktopWithRamAndCores(32768, 8, 16, cpuName: "Intel(R) Core(TM) i7-10700K CPU @ 3.80GHz");
+        Assert.True(tweak.IsSupported(legacyDesktop).Supported, "10700K supported");
+
+        using var env = new TestEnvironment(legacyDesktop);
         var regBefore = env.Registry.Dump();
         var ctx = Ctx(env);
 
@@ -360,15 +403,63 @@ public sealed class DeepFpsTweaksTests
     [Test]
     public void DefenderExclusions_SafeFolderChecks_PreservesExistingUserExclusions_ApplyVerifyRevert()
     {
-        Assert.False(DefenderGameExclusionTweak.IsSafeExclusionFolder(@"C:\"), "never exclude drive root");
-        Assert.False(DefenderGameExclusionTweak.IsSafeExclusionFolder(Environment.GetEnvironmentVariable("SystemRoot")), "never exclude Windows dir");
-        Assert.True(DefenderGameExclusionTweak.IsSafeExclusionFolder(@"C:\Games\Valorant"));
-
         var tweak = new DefenderGameExclusionTweak();
+        Assert.Equal(RiskLevel.Advanced, tweak.RiskLevel, "H1: RiskLevel raised to Advanced");
+
         using var env = new TestEnvironment();
-        env.SystemCommands.DefenderExclusions.Add(@"D:\MyUserDevFolder");
+        var rootDrive = Path.GetPathRoot(env.WorkDir)!;
+        Assert.False(DefenderGameExclusionTweak.IsSafeExclusionFolder(rootDrive), "never exclude drive root");
+
+        var winDir = Environment.GetEnvironmentVariable("SystemRoot");
+        if (!string.IsNullOrEmpty(winDir))
+        {
+            Assert.False(DefenderGameExclusionTweak.IsSafeExclusionFolder(winDir), "never exclude SystemRoot");
+            Assert.False(DefenderGameExclusionTweak.IsSafeExclusionFolder(Path.Combine(winDir, "System32")), "never exclude System32");
+            Assert.False(DefenderGameExclusionTweak.IsSafeExclusionFolder(Path.Combine(winDir, "System32", "drivers")), "never exclude subfolders inside SystemRoot");
+        }
+
+        // H1: Block exact roots of ProgramFiles, ProgramFilesX86, ProgramData, UserProfile, Desktop, Downloads, Documents, Temp, LocalAppData, AppData.
+        var blockedSpecials = new[]
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
+            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+            Path.GetTempPath(),
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        };
+        foreach (var blocked in blockedSpecials.Where(p => !string.IsNullOrWhiteSpace(p)))
+        {
+            Assert.False(DefenderGameExclusionTweak.IsSafeExclusionFolder(blocked), $"must block root: {blocked}");
+        }
+
+        var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(userProfile))
+        {
+            Assert.False(DefenderGameExclusionTweak.IsSafeExclusionFolder(Path.Combine(userProfile, "Downloads")), "must block Downloads");
+        }
+
+        var gameDir = Path.Combine(env.WorkDir, "Games", "Valorant");
+        var gameExe = Path.Combine(gameDir, "VALORANT-Win64-Shipping.exe");
+        var userDevDir = Path.Combine(env.WorkDir, "MyUserDevFolder");
+        Assert.True(DefenderGameExclusionTweak.IsSafeExclusionFolder(gameDir), "dedicated game folder is safe");
+
+        env.Options.GameExecutablePaths.Clear();
+        env.Options.GameExecutablePaths.Add(gameExe);
+        env.SystemCommands.DefenderExclusions.Add(userDevDir);
         var cmdBefore = env.SystemCommands.Dump();
         var ctx = Ctx(env);
+
+        // H1: GetDefenderExclusions() == null must fail safely without writing or deleting user exclusions.
+        env.SystemCommands.SimulateDefenderReadFailure = true;
+        Assert.True(tweak.CaptureSnapshot(ctx) is null, "CaptureSnapshot returns null on read failure");
+        Assert.Equal(TweakOutcome.Failed, tweak.Apply(ctx, dryRun: false).Outcome, "Apply returns Failed on read failure");
+        Assert.Equal(0, env.SystemCommands.Mutations, "no writes on read failure");
+        Assert.True(env.SystemCommands.DefenderExclusions.Contains(userDevDir), "existing user exclusion untouched");
+        env.SystemCommands.SimulateDefenderReadFailure = false;
 
         Assert.Equal(TweakOutcome.WouldApply, tweak.Apply(ctx, dryRun: true).Outcome);
         Assert.Equal(0, env.SystemCommands.Mutations);
@@ -376,7 +467,7 @@ public sealed class DeepFpsTweaksTests
         var snap = tweak.CaptureSnapshot(ctx)!;
         Assert.Equal(TweakOutcome.Applied, tweak.Apply(ctx, dryRun: false).Outcome);
         Assert.True(tweak.Verify(ctx));
-        Assert.True(env.SystemCommands.DefenderExclusions.Contains(@"C:\Games\Valorant"));
+        Assert.True(env.SystemCommands.DefenderExclusions.Contains(gameDir));
         Assert.True(env.SystemCommands.DefenderExclusions.Contains(env.ShaderRoot));
 
         Assert.Equal(TweakOutcome.Reverted, tweak.Revert(ctx, snap).Outcome);
@@ -396,6 +487,7 @@ public sealed class DeepFpsTweaksTests
 
         var ssd16GbTargets = BloatServicesTweak.GetTargetServices(DesktopWithRamAndCores(16384, 8, 16, DiskMediaType.Ssd));
         Assert.True(ssd16GbTargets.Contains(BloatServicesTweak.SysMainService), "SysMain included on SSD + >=16 GB RAM");
+        Assert.False(ssd16GbTargets.Contains("DusmSvc"), "M5: DusmSvc must NOT be in BloatServicesTweak");
         Assert.False(ssd16GbTargets.Contains("wuauserv"), "never touches Windows Update");
         Assert.False(ssd16GbTargets.Contains("XblAuthManager"), "never touches Xbox Auth");
 
@@ -413,6 +505,8 @@ public sealed class DeepFpsTweaksTests
         Assert.Equal(WindowsServiceStartType.Disabled, env.ServiceController.GetStartType("DiagTrack"));
         Assert.False(env.ServiceController.IsRunning("DiagTrack"));
         Assert.Equal(WindowsServiceStartType.Disabled, env.ServiceController.GetStartType("SysMain"));
+        Assert.Equal(WindowsServiceStartType.Automatic, env.ServiceController.GetStartType("DusmSvc"), "M5: DusmSvc untouched");
+        Assert.True(env.ServiceController.IsRunning("DusmSvc"), "M5: DusmSvc stays running");
 
         Assert.Equal(TweakOutcome.Reverted, tweak.Revert(ctx, snap).Outcome);
         Assert.Equal(svcBefore, env.ServiceController.Dump(), "all services StartType and Running state restored exactly");
@@ -421,20 +515,38 @@ public sealed class DeepFpsTweaksTests
     // ------------------------------------------------------------------ 13. sys.cfg.game
 
     [Test]
-    public void PerGameCfg_DryRun_ApplyVerifyRevert()
+    public void PerGameCfg_FiltersGenericLaunchers_NotesExeWideScope_DryRun_ApplyVerifyRevert()
     {
         var tweak = new PerGameCfgTweak();
         using var env = new TestEnvironment();
+        var realGame = Path.Combine(env.WorkDir, "Games", "Valorant", "VALORANT-Win64-Shipping.exe");
+        env.Options.GameExecutablePaths.Clear();
+        env.Options.GameExecutablePaths.Add(realGame);
+        env.Options.GameExecutablePaths.Add(Path.Combine(env.WorkDir, "Tools", "launcher.exe"));
+        env.Options.GameExecutablePaths.Add(Path.Combine(env.WorkDir, "Tools", "setup_game.exe"));
+        env.Options.GameExecutablePaths.Add(Path.Combine(env.WorkDir, "Tools", "updater.exe"));
+        env.Options.GameExecutablePaths.Add(Path.Combine(env.WorkDir, "Tools", "unins000.exe"));
+        env.Options.GameExecutablePaths.Add(Path.Combine(env.WorkDir, "Browser", "chrome.exe"));
+
         var cmdBefore = env.SystemCommands.Dump();
         var ctx = Ctx(env);
 
-        Assert.Equal(TweakOutcome.WouldApply, tweak.Apply(ctx, dryRun: true).Outcome);
+        var dry = tweak.Apply(ctx, dryRun: true);
+        Assert.Equal(TweakOutcome.WouldApply, dry.Outcome);
         Assert.Equal(0, env.SystemCommands.Mutations);
+        Assert.Equal(1, dry.Changes.Count, "only real game exe included; launchers/installers/chrome filtered");
+        Assert.Contains(dry.Changes, c => c.Target.Contains("áp dụng cho mọi tiến trình tên", StringComparison.Ordinal), "H3: PlannedChange explains exe-name-wide scope");
 
         var snap = tweak.CaptureSnapshot(ctx)!;
         Assert.Equal(TweakOutcome.Applied, tweak.Apply(ctx, dryRun: false).Outcome);
         Assert.True(tweak.Verify(ctx));
         Assert.Equal<bool?>(true, env.SystemCommands.GetProcessCfgDisabled("VALORANT-Win64-Shipping.exe"));
+        Assert.Equal<bool?>(false, env.SystemCommands.GetProcessCfgDisabled("launcher.exe"));
+        Assert.Equal<bool?>(false, env.SystemCommands.GetProcessCfgDisabled("setup_game.exe"));
+        Assert.Equal<bool?>(false, env.SystemCommands.GetProcessCfgDisabled("updater.exe"));
+        Assert.Equal<bool?>(false, env.SystemCommands.GetProcessCfgDisabled("unins000.exe"));
+        Assert.Equal<bool?>(false, env.SystemCommands.GetProcessCfgDisabled("chrome.exe"));
+        Assert.Contains(env.Log.Entries, e => e.Message.Contains("launcher.exe", StringComparison.OrdinalIgnoreCase), "H3: skipped generic exe logged");
 
         Assert.Equal(TweakOutcome.Reverted, tweak.Revert(ctx, snap).Outcome);
         Assert.Equal(cmdBefore, env.SystemCommands.Dump());
@@ -526,6 +638,7 @@ public sealed class DeepFpsTweaksTests
 
         var advisories = DiagnosticService.BuildHardwareAdvisories(bottleneckProfile, throttledGpu);
         Assert.Equal(5, advisories.Count, "all 5 hardware/BIOS advisories surfaced");
+        Assert.False(advisories.Any(a => a.Contains("+10", StringComparison.Ordinal) || a.Contains("+5", StringComparison.Ordinal) || a.Contains("–35%", StringComparison.Ordinal) || a.Contains("–15%", StringComparison.Ordinal)), "L1: advisories must not contain unverified FPS percentage claims");
         Assert.Contains(advisories, a => a.Contains("Single-Channel", StringComparison.Ordinal), "single-channel advisory");
         Assert.Contains(advisories, a => a.Contains("XMP", StringComparison.Ordinal) && a.Contains("2133", StringComparison.Ordinal), "XMP advisory");
         Assert.Contains(advisories, a => a.Contains("60 Hz", StringComparison.Ordinal) && a.Contains("144 Hz", StringComparison.Ordinal), "refresh rate advisory");
@@ -602,13 +715,16 @@ public sealed class DeepFpsTweaksTests
     public void MultiRunMergeSnapshot_DefenderExclusions_ReBar_AndNvmePower_RestoreCleanly()
     {
         using var env = new TestEnvironment();
-        var gameA = @"C:\Games\GameA\GameA.exe";
-        var gameB = @"C:\Games\GameB\GameB.exe";
+        var gameADir = Path.Combine(env.WorkDir, "Games", "GameA");
+        var gameBDir = Path.Combine(env.WorkDir, "Games", "GameB");
+        var gameA = Path.Combine(gameADir, "GameA.exe");
+        var gameB = Path.Combine(gameBDir, "GameB.exe");
+        var keepUserDir = Path.Combine(env.WorkDir, "KeepMyDevDir");
         env.Options.GameExecutablePaths.Clear();
         env.Options.GameExecutablePaths.Add(gameA);
 
         // Pre-existing user Defender exclusion that must survive Restore.
-        env.SystemCommands.DefenderExclusions.Add(@"D:\KeepMyDevDir");
+        env.SystemCommands.DefenderExclusions.Add(keepUserDir);
 
         // Seed NVIDIA ReBAR profiles for both games.
         foreach (var (exe, name) in new[] { (gameA, "GameA"), (gameB, "GameB") })
@@ -633,7 +749,7 @@ public sealed class DeepFpsTweaksTests
         // Run 1: GameA + Balanced plan.
         var run1 = env.Run(UserPreset.Custom, dryRun: false, custom: ids);
         Assert.Equal(0, run1.Count(TweakOutcome.Failed), "run 1 clean");
-        Assert.True(env.SystemCommands.DefenderExclusions.Contains(@"C:\Games\GameA"));
+        Assert.True(env.SystemCommands.DefenderExclusions.Contains(gameADir));
         Assert.Equal(1u, env.NvApi.ReadGameProfileDword(gameA, NvApiConstants.ReBarEnableId)?.Value);
         Assert.Equal(0u, env.Power.ReadAcValueIndex(PowerGuids.Balanced, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout));
 
@@ -642,7 +758,7 @@ public sealed class DeepFpsTweaksTests
         env.Power.Active = PowerGuids.HighPerformance;
         var run2 = env.Run(UserPreset.Custom, dryRun: false, custom: ids);
         Assert.Equal(0, run2.Count(TweakOutcome.Failed), "run 2 clean");
-        Assert.True(env.SystemCommands.DefenderExclusions.Contains(@"C:\Games\GameB"));
+        Assert.True(env.SystemCommands.DefenderExclusions.Contains(gameBDir));
         Assert.Equal(1u, env.NvApi.ReadGameProfileDword(gameB, NvApiConstants.ReBarEnableId)?.Value);
         Assert.Equal(0u, env.Power.ReadAcValueIndex(PowerGuids.HighPerformance, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout));
 
@@ -716,5 +832,122 @@ public sealed class DeepFpsTweaksTests
         var loadDrop = TelemetryFormat.ParseNvidiaSmi("68, 1950, 145.0, 0x0000000000000000, 4, 4, 8, 16, 45, 4096, 8192");
         Assert.True(loadDrop is not null);
         Assert.True(loadDrop!.PcieLinkMismatch, "reduced lane width under load must flag PCIe mismatch");
+    }
+
+    [Test]
+    public void BitLockerGuard_SuspendsBeforeBcdWrites_AndAbortsOnFailure_AndNormalizesLocalizedSnapshot()
+    {
+        // H2: DynamicTickTweak + BitLocker active -> suspends BitLocker on Apply and Revert; aborts on suspend failure.
+        var dynTweak = new DynamicTickTweak();
+        using var env = new TestEnvironment();
+        env.SystemCommands.BitLockerProtected = true;
+        env.SystemCommands.BcdValues[DynamicTickTweak.BcdKey] = "Không"; // localized Vietnamese "no"
+        var ctx = Ctx(env);
+
+        // DryRun must NEVER suspend BitLocker.
+        Assert.Equal(TweakOutcome.WouldApply, dynTweak.Apply(ctx, dryRun: true).Outcome);
+        Assert.Equal(0, env.SystemCommands.BitLockerSuspendCalls, "DryRun must not suspend BitLocker");
+
+        // Suspend failure must abort BEFORE writing BCD.
+        env.SystemCommands.SuspendBitLockerSucceeds = false;
+        Assert.Equal(TweakOutcome.Failed, dynTweak.Apply(ctx, dryRun: false).Outcome);
+        Assert.Equal(1, env.SystemCommands.BitLockerSuspendCalls);
+        Assert.Equal("Không", env.SystemCommands.ReadBcdValue(DynamicTickTweak.BcdKey), "BCD untouched when suspend fails");
+
+        // Suspend succeeds -> snapshot normalizes "Không" to "no", Apply writes "yes", Revert suspends again and writes "no".
+        env.SystemCommands.SuspendBitLockerSucceeds = true;
+        var snap = dynTweak.CaptureSnapshot(ctx)!;
+        Assert.Equal("no", snap.Data["PrevValue"], "localized 'Không' normalized to 'no' in snapshot");
+        Assert.Equal(TweakOutcome.Applied, dynTweak.Apply(ctx, dryRun: false).Outcome);
+        Assert.Equal(2, env.SystemCommands.BitLockerSuspendCalls);
+        Assert.Equal("yes", env.SystemCommands.ReadBcdValue(DynamicTickTweak.BcdKey));
+
+        Assert.Equal(TweakOutcome.Reverted, dynTweak.Revert(ctx, snap).Outcome);
+        Assert.Equal(3, env.SystemCommands.BitLockerSuspendCalls, "BitLocker suspended again before Revert BCD write");
+        Assert.Equal("no", env.SystemCommands.ReadBcdValue(DynamicTickTweak.BcdKey), "reverted using normalized 'no'");
+
+        // H2: VbsToggleTweak + BitLocker suspend failure -> 0 BCD writes AND 0 Registry writes!
+        var vbsTweak = new VbsToggleTweak();
+        using var vbsEnv = new TestEnvironment();
+        vbsEnv.Registry.Seed(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue, RegValue.DWord(1));
+        vbsEnv.Registry.Seed(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue, RegValue.DWord(1));
+        vbsEnv.SystemCommands.BitLockerProtected = true;
+        vbsEnv.SystemCommands.SuspendBitLockerSucceeds = false;
+        var regBefore = vbsEnv.Registry.Dump();
+
+        Assert.Equal(TweakOutcome.Failed, vbsTweak.Apply(Ctx(vbsEnv), dryRun: false).Outcome);
+        Assert.Equal(0, vbsEnv.Registry.WriteCount, "VBS must not write Registry when BitLocker suspend fails");
+        Assert.Equal(regBefore, vbsEnv.Registry.Dump());
+        Assert.True(vbsEnv.SystemCommands.ReadBcdValue(VbsToggleTweak.BcdKey) is null, "VBS must not write BCD when BitLocker suspend fails");
+
+        // When suspend succeeds on VbsToggleTweak, Apply & Revert both suspend BitLocker cleanly.
+        vbsEnv.SystemCommands.SuspendBitLockerSucceeds = true;
+        var vbsSnap = vbsTweak.CaptureSnapshot(Ctx(vbsEnv))!;
+        Assert.Equal(TweakOutcome.Applied, vbsTweak.Apply(Ctx(vbsEnv), dryRun: false).Outcome);
+        Assert.Equal(2, vbsEnv.SystemCommands.BitLockerSuspendCalls);
+        Assert.Equal(TweakOutcome.Reverted, vbsTweak.Revert(Ctx(vbsEnv), vbsSnap).Outcome);
+        Assert.Equal(3, vbsEnv.SystemCommands.BitLockerSuspendCalls);
+    }
+
+    [Test]
+    public void NvidiaPerGameReBar_SkipsAndLogsGenericLaunchersAndNonGames()
+    {
+        var tweak = new NvidiaPerGameReBarTweak();
+        using var env = new TestEnvironment(Profiles.Desktop(gpu: Profiles.Rtx4070));
+        var launcher = Path.Combine(env.WorkDir, "Tools", "launcher.exe");
+        var setup = Path.Combine(env.WorkDir, "Tools", "setup.exe");
+        var updater = Path.Combine(env.WorkDir, "Tools", "updater.exe");
+        var unins = Path.Combine(env.WorkDir, "Tools", "unins000.exe");
+        var chrome = Path.Combine(env.WorkDir, "Browser", "chrome.exe");
+
+        env.Options.GameExecutablePaths.Clear();
+        foreach (var p in new[] { launcher, setup, updater, unins, chrome })
+        {
+            env.Options.GameExecutablePaths.Add(p);
+            env.NvApi.SeedGameSetting(p, NvApiConstants.ReBarEnableId, "Bad", Path.GetFileName(p), 0u, null);
+        }
+
+        var res = tweak.Apply(Ctx(env), dryRun: false);
+        Assert.Equal(TweakOutcome.Skipped, res.Outcome, "all generic launchers/non-games skipped");
+        Assert.Equal(0, env.NvApi.GameMutations, "zero NVAPI writes for filtered exes");
+        Assert.Contains(env.Log.Entries, e => e.Message.Contains("launcher.exe", StringComparison.OrdinalIgnoreCase), "H3: skipped launcher logged");
+        Assert.Contains(env.Log.Entries, e => e.Message.Contains("chrome.exe", StringComparison.OrdinalIgnoreCase), "H3: skipped chrome logged");
+    }
+
+    [Test]
+    public void VbsToggle_AntiCheatGuard_PolicyGuard_AndRuntimeVbsStateCheck()
+    {
+        var tweak = new VbsToggleTweak();
+
+        // M2: Riot Vanguard / FACEIT AC skips unless ForceVbsWithAntiCheat == true.
+        using var envAc = new TestEnvironment();
+        envAc.ServiceController.Seed("vgc", WindowsServiceStartType.Manual, running: false);
+        envAc.ServiceController.Seed("FACEIT", WindowsServiceStartType.Manual, running: false);
+        var skipped = tweak.Apply(Ctx(envAc), dryRun: false);
+        Assert.Equal(TweakOutcome.Skipped, skipped.Outcome, "skips when vgc/FACEIT detected without ForceVbsWithAntiCheat");
+        Assert.True(skipped.Message.Contains("Vanguard", StringComparison.Ordinal) && skipped.Message.Contains("FACEIT", StringComparison.Ordinal), skipped.Message);
+        Assert.Equal(0, envAc.Registry.WriteCount);
+
+        envAc.Options.ForceVbsWithAntiCheat = true;
+        Assert.Equal(TweakOutcome.Applied, tweak.Apply(Ctx(envAc), dryRun: false).Outcome, "ForceVbsWithAntiCheat allows Apply");
+
+        // M2: DeviceGuard Group Policy lock skips without writing.
+        using var envPol = new TestEnvironment();
+        envPol.Registry.Seed(RegHive.LocalMachine, RegistryPaths.DeviceGuardPolicy, "EnableVirtualizationBasedSecurity", RegValue.DWord(1));
+        var polState = tweak.GetCurrentState(Ctx(envPol));
+        Assert.False(polState.IsOptimal);
+        Assert.True(polState.Summary.Contains("do chính sách quản lý", StringComparison.Ordinal), polState.Summary);
+        Assert.Equal(TweakOutcome.Skipped, tweak.Apply(Ctx(envPol), dryRun: false).Outcome);
+        Assert.Equal(0, envPol.Registry.WriteCount);
+
+        // M2: GetCurrentState checks real Profile.VbsRunning / HvciRunning (not just registry/BCD).
+        var vbsActiveProfile = Profiles.Desktop() with { VbsRunning = true, HvciRunning = true };
+        using var envRunning = new TestEnvironment(vbsActiveProfile);
+        envRunning.SystemCommands.BcdValues[VbsToggleTweak.BcdKey] = "off";
+        envRunning.Registry.Seed(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue, RegValue.DWord(0));
+        envRunning.Registry.Seed(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue, RegValue.DWord(0));
+        var runningState = tweak.GetCurrentState(Ctx(envRunning));
+        Assert.False(runningState.IsOptimal, "cannot be optimal while VbsRunning/HvciRunning is still true");
+        Assert.True(runningState.Summary.Contains("chờ khởi động lại", StringComparison.Ordinal), runningState.Summary);
     }
 }

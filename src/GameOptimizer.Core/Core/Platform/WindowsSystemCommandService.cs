@@ -1,5 +1,6 @@
 using System.Runtime.Versioning;
 using GameOptimizer.Core.Contracts;
+using GameOptimizer.Hardware;
 
 namespace GameOptimizer.Core.Platform;
 
@@ -60,20 +61,39 @@ public sealed class WindowsSystemCommandService : ISystemCommandService
         return r.Success || ReadBcdValue(key) is null;
     }
 
-    public IReadOnlyList<string> GetDefenderExclusions()
+    public IReadOnlyList<string>? GetDefenderExclusions()
     {
-        var output = _runner.PowerShell(
-            "$p = (Get-MpPreference).ExclusionPath; if ($p) { $p -join \"`n\" }",
-            Timeout);
-        if (string.IsNullOrWhiteSpace(output))
+        try
         {
-            return Array.Empty<string>();
-        }
+            var r = _runner.Run(
+                ProcessRunner.WindowsPowerShell,
+                new[]
+                {
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$p = (Get-MpPreference -ErrorAction Stop).ExclusionPath; if ($p) { $p -join \"`n\" }",
+                },
+                Timeout);
+            if (!r.Success)
+            {
+                return null;
+            }
 
-        return output
-            .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            if (string.IsNullOrWhiteSpace(r.StdOut))
+            {
+                return Array.Empty<string>();
+            }
+
+            return r.StdOut
+                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public bool AddDefenderExclusion(string folderPath)
@@ -188,19 +208,137 @@ public sealed class WindowsSystemCommandService : ISystemCommandService
         return r.Success;
     }
 
-    /// <summary>True when a localized bcdedit boolean value means Yes / Enabled (English, Vietnamese, etc.).</summary>
-    public static bool IsBcdAffirmative(string? value)
+    public bool? IsSystemDriveBitLockerProtected()
     {
-        if (string.IsNullOrWhiteSpace(value))
+        var drive = ResolveSystemDrive();
+        try
+        {
+            var rows = Cim.Query(
+                @"root\cimv2\Security\MicrosoftVolumeEncryption",
+                "Win32_EncryptableVolume",
+                $"DriveLetter = '{drive}'",
+                "ProtectionStatus");
+            if (rows.Count > 0)
+            {
+                return rows[0].Int("ProtectionStatus") switch
+                {
+                    1 => true,
+                    0 => false,
+                    _ => null,
+                };
+            }
+        }
+        catch
+        {
+            // Fall back to manage-bde below.
+        }
+
+        try
+        {
+            var r = _runner.Run(ProcessRunner.System32("manage-bde.exe"), new[] { "-status", drive }, Timeout);
+            return r.Success ? ParseManageBdeProtection(r.StdOut) : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public bool SuspendSystemDriveBitLocker(int rebootCount = 1)
+    {
+        var count = Math.Clamp(rebootCount, 1, 15);
+        try
+        {
+            var r = _runner.Run(
+                ProcessRunner.WindowsPowerShell,
+                new[]
+                {
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    $"Suspend-BitLocker -MountPoint $env:SystemDrive -RebootCount {count} -ErrorAction Stop",
+                },
+                Timeout);
+            return r.Success;
+        }
+        catch
         {
             return false;
         }
+    }
 
-        return value.Trim().ToLowerInvariant() switch
+    /// <summary>Parses "manage-bde -status" output for Protection On/Off (pure, unit-testable).</summary>
+    public static bool? ParseManageBdeProtection(string? output)
+    {
+        if (string.IsNullOrWhiteSpace(output))
         {
-            "yes" or "true" or "1" or "có" or "ja" or "oui" or "sí" or "sim" or "да" or "はい" or "是" => true,
-            _ => false,
+            return null;
+        }
+
+        foreach (var raw in output.Split('\n'))
+        {
+            var colon = raw.IndexOf(':');
+            if (colon <= 0)
+            {
+                continue;
+            }
+
+            var key = raw[..colon].Trim();
+            if (!key.Contains("Protection Status", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var val = raw[(colon + 1)..].Trim();
+            if (val.Contains("Protection On", StringComparison.OrdinalIgnoreCase)
+                || val.Equals("On", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (val.Contains("Protection Off", StringComparison.OrdinalIgnoreCase)
+                || val.Equals("Off", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Normalizes localized bcdedit Yes/No strings into canonical "yes" or "no" (returns trimmed lowercase
+    /// for other values, or null when blank).
+    /// </summary>
+    public static string? NormalizeBcdYesNo(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        var norm = raw.Trim().ToLowerInvariant();
+        return norm switch
+        {
+            "yes" or "có" or "ja" or "oui" or "sí" or "si" or "sim" or "true" or "1" or "да" or "はい" or "是" => "yes",
+            "no" or "không" or "nein" or "non" or "não" or "false" or "0" or "нет" or "いいえ" or "否" => "no",
+            _ => norm,
         };
+    }
+
+    /// <summary>True when a localized bcdedit boolean value means Yes / Enabled (English, Vietnamese, etc.).</summary>
+    public static bool IsBcdAffirmative(string? value) => NormalizeBcdYesNo(value) == "yes";
+
+    private static string ResolveSystemDrive()
+    {
+        var env = Environment.GetEnvironmentVariable("SystemDrive");
+        if (!string.IsNullOrWhiteSpace(env) && env.Length >= 2 && char.IsLetter(env[0]) && env[1] == ':')
+        {
+            return env[..2].ToUpperInvariant();
+        }
+
+        var root = Path.GetPathRoot(Environment.SystemDirectory);
+        return !string.IsNullOrWhiteSpace(root) && root.Length >= 2 ? root[..2].ToUpperInvariant() : "C:";
     }
 
     /// <summary>Parses a key's value from "bcdedit /enum {current}" output (pure, unit-testable).</summary>

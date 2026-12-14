@@ -76,7 +76,7 @@ public sealed class WindowsProcessBoostService : IProcessBoostService
             try
             {
                 var name = proc.ProcessName;
-                if (ProcessBoostRules.IsBackgroundHog(name))
+                if (ProcessBoostRules.IsThrottleCandidate(name))
                 {
                     var timing = ReadCpuSample(proc.Id);
                     samples.Add(new BackgroundCpuSample(proc.Id, name, timing?.Identity, timing?.CpuTicks));

@@ -47,6 +47,9 @@ public sealed class BlacklistAuditTests
         "sys.cfg.game",
         "mem.compression",
         "mem.largepages",
+        "sys.tasks",
+        "gpu.amdlargepage",
+        "sys.nvme",
     };
 
     private static string RepoRoot()

@@ -1,3 +1,8 @@
+# Cập nhật ngày 14/12/2026
+
+- Đã hoàn tất nâng cấp toàn diện 45 hạng mục tối ưu FPS (bổ sung 14 hạng mục chuyên sâu theo phần cứng), Gaming Boost nâng cấp (CPU Sets P-Core/V-Cache, I/O & Page Priority, VoiceApps nhẹ chỉ hạ `BELOW_NORMAL`, bỏ `nvbroadcast`, Standby auto-purge chỉ chạy trong trận, Timer 0.5 ms tự khóa trên Win11 khi chưa bật Global Timer, tự phục hồi `WSearch` sau crash), chẩn đoán phần cứng/BIOS (RAM Dual-Channel/XMP lọc LPDDR hàn chết, Hz màn hình, PCIe link dưới tải, GPU throttle) và vá toàn bộ lỗi từ đợt rà soát chéo (BitLocker suspend trước khi ghi BCD, lọc thư mục nhạy cảm & lỗi đọc Defender, lọc launcher/installer cho CFG & ReBAR, khóa CPU Mitigations trên CPU mới như Ryzen 7 6800H, chặn tắt VBS khi phát hiện Vanguard/FACEIT/GPO, chuyển `sys.tasks`/`sys.nvme`/`gpu.amdlargepage` về `CustomOnly`, bỏ `DusmSvc`, chuẩn hóa NVAPI Trilinear/Aniso, tắt cảnh báo `WFAC010`).
+- Build `Release` sạch **0 cảnh báo, 0 lỗi**; vượt qua **194/194 test** (bao gồm kiểm tra tĩnh `BlacklistAuditTests` và mutation test cho H1–H3); đã xuất lại bản thực thi đơn `dist\GameOptimizer.exe`.
+
 # Cập nhật giao diện ngày 13/12/2026
 
 - Thẻ hạng mục hiển thị riêng giá trị đọc được và lựa chọn trong chế độ. Tùy chỉnh dùng ô tích. Các mục sắp hoàn tác hoặc chờ khởi động lại có nhãn riêng. Cả hai dòng HAGS cùng hiển thị trạng thái của một cấu hình Windows.

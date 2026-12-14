@@ -3,6 +3,8 @@ using GameOptimizer.Core.Constants;
 using GameOptimizer.Core.Contracts;
 using GameOptimizer.Core.Engine;
 using GameOptimizer.Core.Models;
+using GameOptimizer.Hardware;
+using GameOptimizer.Tweaks.SystemOps;
 
 namespace GameOptimizer.Tweaks.Cpu;
 
@@ -717,7 +719,10 @@ public sealed class CpuMitigationsTweak : RegistryTweakBase
     {
     }
 
-    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) => Ok();
+    public override (bool Supported, string Reason) IsSupported(HardwareProfile profile) =>
+        HardwareRules.IsLegacyMitigationCpu(profile.Cpu)
+            ? Ok()
+            : No("CPU đã có giảm thiểu phần cứng — lợi ích ~0–2%, không đáng đánh đổi bảo mật");
 
     protected override IReadOnlyList<RegistryTarget> GetTargets(TweakContext context) => new[]
     {
@@ -755,13 +760,8 @@ public sealed class DynamicTickTweak : TweakBase
         return Ok();
     }
 
-    private static readonly HashSet<string> AffirmativeValues = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "yes", "true", "1", "có", "ja", "oui", "sí", "si", "sim", "да", "はい", "是",
-    };
-
     public static bool IsDisabledValue(string? value) =>
-        !string.IsNullOrWhiteSpace(value) && AffirmativeValues.Contains(value.Trim());
+        BcdValueHelper.IsAffirmative(value);
 
     public override TweakState GetCurrentState(TweakContext context)
     {
@@ -774,7 +774,7 @@ public sealed class DynamicTickTweak : TweakBase
     public override TweakSnapshot? CaptureSnapshot(TweakContext context)
     {
         var snapshot = NewSnapshot();
-        var current = context.Services.SystemCommands.ReadBcdValue(BcdKey);
+        var current = BcdValueHelper.NormalizeYesNo(context.Services.SystemCommands.ReadBcdValue(BcdKey));
         if (!string.IsNullOrWhiteSpace(current))
         {
             snapshot.Data["PrevValue"] = current;
@@ -798,6 +798,11 @@ public sealed class DynamicTickTweak : TweakBase
             return Result(TweakOutcome.WouldApply, "Sẽ tắt Dynamic Tick trong BCD (cần khởi động lại).", change);
         }
 
+        if (!TrySuspendBitLockerIfNeeded(context, out var bitLockerError))
+        {
+            return Result(TweakOutcome.Failed, bitLockerError!, change);
+        }
+
         return cmd.SetBcdValue(BcdKey, "yes")
             ? Result(TweakOutcome.Applied, "Đã đặt disabledynamictick = yes (cần khởi động lại).", change)
             : Result(TweakOutcome.Failed, "Không ghi được BCDEdit disabledynamictick (cần quyền Administrator).", change);
@@ -806,13 +811,44 @@ public sealed class DynamicTickTweak : TweakBase
     public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
     {
         var cmd = context.Services.SystemCommands;
-        var ok = snapshot.Data.TryGetValue("PrevValue", out var prev) && !string.IsNullOrWhiteSpace(prev)
-            ? cmd.SetBcdValue(BcdKey, prev)
+        if (!TrySuspendBitLockerIfNeeded(context, out var bitLockerError))
+        {
+            return Result(TweakOutcome.Failed, bitLockerError!);
+        }
+
+        var normalizedPrev = snapshot.Data.TryGetValue("PrevValue", out var prev)
+            ? BcdValueHelper.NormalizeYesNo(prev)
+            : null;
+        var ok = !string.IsNullOrWhiteSpace(normalizedPrev)
+            ? cmd.SetBcdValue(BcdKey, normalizedPrev)
             : cmd.DeleteBcdValue(BcdKey);
 
         return ok
             ? Reverted("Đã khôi phục cấu hình Dynamic Tick gốc (cần khởi động lại).")
             : Result(TweakOutcome.Failed, "Không khôi phục được BCDEdit disabledynamictick.");
+    }
+
+    private bool TrySuspendBitLockerIfNeeded(TweakContext context, out string? error)
+    {
+        error = null;
+        var cmd = context.Services.SystemCommands;
+        if (cmd.IsSystemDriveBitLockerProtected() != true)
+        {
+            return true;
+        }
+
+        context.Log.Write(new LogEntry(
+            DateTime.Now,
+            LogLevel.Info,
+            "Đang tạm dừng BitLocker trên ổ hệ điều hành cho 1 lần khởi động lại trước khi ghi BCD...",
+            Id));
+        if (!cmd.SuspendSystemDriveBitLocker(1))
+        {
+            error = "Ổ hệ điều hành đang bật BitLocker nhưng không tạm dừng được cho 1 lần khởi động lại — hủy ghi BCD để tránh yêu cầu Recovery Key.";
+            return false;
+        }
+
+        return true;
     }
 
     public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;

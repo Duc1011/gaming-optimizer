@@ -86,6 +86,9 @@ public sealed class AppState
     /// <summary>Opt-in pause of WSearch during active gameplay (auto-resumes on game exit / Boost stop).</summary>
     public bool EnableServicePause { get; set; }
 
+    /// <summary>Persisted crash-recovery flag: true while Windows Search (WSearch) is currently paused by Gaming Boost.</summary>
+    public bool WSearchPausedByApp { get; set; }
+
     /// <summary>Closing the window (X) hides the app in the tray so Gaming Boost keeps running; "Thoát hẳn" quits.</summary>
     public bool CloseToTray { get; set; } = true;
 

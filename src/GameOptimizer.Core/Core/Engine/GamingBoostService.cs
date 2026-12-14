@@ -34,6 +34,7 @@ public sealed class GamingBoostService : IDisposable
     private DateTime _lastPurgeUtc = DateTime.MinValue;
     private bool _enableTimerResolution;
     private bool _serviceTransitionInFlight;
+    private bool _wSearchStopFailed;
     private Dictionary<int, BackgroundCpuSample> _backgroundSamples = new();
     private ProcessAdjustment? _boostedGame;
     private readonly Dictionary<int, ProcessAdjustment> _throttledHogs = new();
@@ -173,6 +174,7 @@ public sealed class GamingBoostService : IDisposable
 
             _cts = new CancellationTokenSource();
             var token = _cts.Token;
+            _wSearchStopFailed = false;
             IsActive = true;
             SyncTimerResolutionLocked();
             _log.Info("Gaming Boost bật. Đang chờ game ở cửa sổ trước.");
@@ -200,6 +202,7 @@ public sealed class GamingBoostService : IDisposable
             RestoreAllProcessesLocked(logRestore: true);
             resumeSearch = IsSearchServicePaused;
             IsSearchServicePaused = false;
+            _wSearchStopFailed = false;
             ClearForegroundGame();
             IsActive = false;
             _log.Info("Gaming Boost tắt.");
@@ -267,8 +270,8 @@ public sealed class GamingBoostService : IDisposable
 
         if (action == ServiceAction.Pause)
         {
-            var paused = _serviceController.IsRunning(SearchServiceName)
-                && _serviceController.Stop(SearchServiceName, TimeSpan.FromSeconds(5));
+            var wasRunning = _serviceController.IsRunning(SearchServiceName);
+            var paused = wasRunning && _serviceController.Stop(SearchServiceName, TimeSpan.FromSeconds(5));
             var mustUndo = false;
             lock (_gate)
             {
@@ -285,6 +288,11 @@ public sealed class GamingBoostService : IDisposable
                         _log.Info("Gaming Boost: đã tạm dừng Windows Search (WSearch) trong phiên chơi.");
                         return true;
                     }
+                }
+                else if (wasRunning)
+                {
+                    _wSearchStopFailed = true;
+                    _log.Warn("Gaming Boost: không dừng được Windows Search (WSearch) — tạm bỏ qua cho phiên này.");
                 }
             }
 
@@ -492,7 +500,7 @@ public sealed class GamingBoostService : IDisposable
 
         if (!_serviceTransitionInFlight && _serviceController is not null)
         {
-            if (EnableServicePause && !IsSearchServicePaused)
+            if (EnableServicePause && !IsSearchServicePaused && !_wSearchStopFailed)
             {
                 serviceAction = ServiceAction.Pause;
             }
@@ -538,7 +546,7 @@ public sealed class GamingBoostService : IDisposable
                 _throttledHogs.Remove(proc.ProcessId);
             }
 
-            if (!ProcessBoostRules.IsBackgroundHog(proc.ProcessName) || proc.Identity is not { } identity || proc.CpuTicks is not { } cpuTicks)
+            if (!ProcessBoostRules.IsThrottleCandidate(proc.ProcessName) || proc.Identity is not { } identity || proc.CpuTicks is not { } cpuTicks)
             {
                 continue;
             }
@@ -647,6 +655,28 @@ public sealed class GamingBoostService : IDisposable
         var previousPriority = _processBoost.GetPriorityClass(pid);
         var priorityChanged = previousPriority == ProcessBoostRules.NormalPriorityClass
             && _processBoost.SetPriorityClass(pid, ProcessBoostRules.BelowNormalPriorityClass, identity);
+
+        // Voice apps (Discord, Telegram, Slack) get ONLY BELOW_NORMAL — never EcoQoS, CPU Sets, or low I/O/Page priority.
+        if (ProcessBoostRules.IsVoiceApp(name))
+        {
+            return priorityChanged
+                ? new ProcessAdjustment(
+                    pid,
+                    name,
+                    identity,
+                    previousPriority,
+                    ProcessBoostRules.BelowNormalPriorityClass,
+                    EcoQosChanged: false,
+                    EcoQosBefore: null,
+                    EcoQosApplied: false,
+                    CpuSetsPinned: false,
+                    IoPriorityBefore: null,
+                    IoPriorityApplied: null,
+                    PagePriorityBefore: null,
+                    PagePriorityApplied: null)
+                : null;
+        }
+
         var ecoQosChanged = _processBoost.TryGetEcoQos(pid, out var previousEcoQos)
             && previousEcoQos is null
             && _processBoost.SetEcoQos(pid, true, identity);

@@ -1183,7 +1183,8 @@ public sealed class NvidiaDrsPerfTweak : TweakBase
     {
         new(NvApiConstants.QualityEnhancementsId, NvApiConstants.QualityEnhancementsHighPerformance, "QualityEnhancements", "Texture Filtering - Quality", "High Performance (0x14)"),
         new(NvApiConstants.TexFilterAnisoOpts2Id, 1u, "AnisoOpts2", "Anisotropic Sample Optimization", "On (1)"),
-        new(NvApiConstants.TexFilterTrilinearOptId, 1u, "TrilinearOpt", "Trilinear Optimization", "On (1)"),
+        new(NvApiConstants.TexFilterBilinearInAnisoId, 1u, "BilinearInAniso", "Anisotropic Filter Optimization (Bilinear in Aniso)", "On (1)"),
+        new(NvApiConstants.TexFilterDisableTrilinSlopeId, 0u, "DisableTrilinSlope", "Trilinear Optimization (DisableTrilinSlope)", "On (0)"),
         new(NvApiConstants.TexFilterNoNegLodBiasId, 1u, "NoNegLodBias", "Negative LOD Bias", "Clamp (1)"),
         new(NvApiConstants.OglThreadControlId, 1u, "OglThreadControl", "Threaded Optimization", "On (1)"),
         new(NvApiConstants.PreRenderLimitId, 1u, "PreRenderLimit", "Low Latency Mode", "On (1)"),
@@ -1191,7 +1192,7 @@ public sealed class NvidiaDrsPerfTweak : TweakBase
     };
 
     public NvidiaDrsPerfTweak()
-        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.CustomOnly, requiresReboot: false)
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Moderate, PresetLevel.CustomOnly, requiresReboot: false)
     {
     }
 
@@ -1263,7 +1264,7 @@ public sealed class NvidiaDrsPerfTweak : TweakBase
 
         if (pending.Count == 0)
         {
-            return Result(TweakOutcome.AlreadyOptimal, "Tất cả 7 thiết lập NVIDIA DRS hiệu năng cao đã tối ưu.");
+            return Result(TweakOutcome.AlreadyOptimal, $"Tất cả {Targets.Count} thiết lập NVIDIA DRS hiệu năng cao đã tối ưu.");
         }
 
         if (dryRun)
@@ -1293,8 +1294,13 @@ public sealed class NvidiaDrsPerfTweak : TweakBase
         var ok = true;
         foreach (var target in Targets)
         {
-            if (snapshot.Data.TryGetValue(target.SnapshotKey, out var text)
-                && uint.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var prev))
+            var found = snapshot.Data.TryGetValue(target.SnapshotKey, out var text);
+            if (!found && target.SettingId == NvApiConstants.TexFilterBilinearInAnisoId)
+            {
+                found = snapshot.Data.TryGetValue("TrilinearOpt", out text);
+            }
+
+            if (found && uint.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var prev))
             {
                 ok &= nv.SetBaseProfileDword(target.SettingId, prev);
             }
@@ -1349,13 +1355,47 @@ public sealed class NvidiaPerGameReBarTweak : TweakBase
             ? Ok()
             : No("Chỉ áp dụng cho GPU rời NVIDIA (qua NVAPI DRS).");
 
-    private static IReadOnlyList<string> ResolveExePaths(TweakContext context) =>
-        context.Options.GameExecutablePaths
-            .Where(p => !string.IsNullOrWhiteSpace(p))
-            .Select(NormalizeExeKey)
-            .Where(p => p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+    private static IReadOnlyList<string> ResolveExePaths(TweakContext context, bool logSkipped = false)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var raw in context.Options.GameExecutablePaths)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                continue;
+            }
+
+            var normalized = NormalizeExeKey(raw);
+            var fileName = GameOptimizer.Tweaks.SystemOps.GameExeFilter.ExtractFileName(normalized);
+            if (!fileName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (GameOptimizer.Tweaks.SystemOps.GameExeFilter.IsGenericOrNonGameExe(fileName))
+            {
+                if (logSkipped)
+                {
+                    context.Log.Write(new LogEntry(
+                        DateTime.Now,
+                        LogLevel.Warning,
+                        $"Bỏ qua tiến trình không phải game (launcher/installer/app thường): {fileName}",
+                        TweakId));
+                }
+
+                continue;
+            }
+
+            if (seen.Add(normalized))
+            {
+                result.Add(normalized);
+            }
+        }
+
+        return result;
+    }
 
     public override TweakState GetCurrentState(TweakContext context)
     {
@@ -1434,10 +1474,10 @@ public sealed class NvidiaPerGameReBarTweak : TweakBase
             return Result(TweakOutcome.Skipped, "NVAPI không khả dụng — bỏ qua Resizable BAR theo game.");
         }
 
-        var exes = ResolveExePaths(context);
+        var exes = ResolveExePaths(context, logSkipped: true);
         if (exes.Count == 0)
         {
-            return Result(TweakOutcome.Skipped, "Chưa chọn file game (.exe) nào trong danh sách Game — bỏ qua.");
+            return Result(TweakOutcome.Skipped, "Chưa chọn file game (.exe) hợp lệ nào trong danh sách Game — bỏ qua.");
         }
 
         var matchedProfiles = 0;
@@ -1446,7 +1486,7 @@ public sealed class NvidiaPerGameReBarTweak : TweakBase
 
         foreach (var exe in exes)
         {
-            var gameName = Path.GetFileName(exe);
+            var gameName = GameOptimizer.Tweaks.SystemOps.GameExeFilter.ExtractFileName(exe);
             foreach (var (settingId, desired, _, label) in ReBarSettings)
             {
                 var current = nv.ReadGameProfileDword(exe, settingId);
@@ -1603,7 +1643,7 @@ public sealed class AmdLargePageTweak : RegistryTweakBase
     public const string TweakId = "gpu.amdlargepage";
 
     public AmdLargePageTweak()
-        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.Competitive, requiresReboot: true)
+        : base(TweakId, TweakCategory.Gpu, RiskLevel.Safe, PresetLevel.CustomOnly, requiresReboot: true)
     {
     }
 

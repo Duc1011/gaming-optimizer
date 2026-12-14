@@ -704,8 +704,9 @@
                                 <TextBlock Text="{StaticResource Str.Tools.CpuSetPinning}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
                             <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableTimerResolution, Mode=TwoWay}"
+                                      IsEnabled="{Binding IsTimerResolutionToggleEnabled}"
                                       ToolTip="{StaticResource Str.Tools.TimerResTip}" Margin="0,0,0,7">
-                                <TextBlock Text="{StaticResource Str.Tools.TimerRes}" FontSize="11.5" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding TimerToggleLabel}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
                             <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableAutoStandbyPurge, Mode=TwoWay}"
                                       ToolTip="{StaticResource Str.Tools.AutoStandbyTip}" Margin="0,0,0,7">

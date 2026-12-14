@@ -61,6 +61,8 @@ public sealed class SafetyTests
             env.Services.AsReadOnly().LsaPrivileges.GrantPrivilege("SeLockMemoryPrivilege"));
         Assert.Throws<DryRunViolationException>(() =>
             env.Services.AsReadOnly().SystemCommands.SetBcdValue("disabledynamictick", "yes"));
+        Assert.Throws<DryRunViolationException>(() =>
+            env.Services.AsReadOnly().SystemCommands.SuspendSystemDriveBitLocker(1));
     }
 
     [Test]

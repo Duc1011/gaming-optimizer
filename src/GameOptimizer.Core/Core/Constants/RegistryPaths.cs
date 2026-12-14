@@ -32,6 +32,7 @@ public static class RegistryPaths
 
     /// <summary>HKLM. Device Guard / VBS &amp; Memory Integrity (opt-in Advanced only).</summary>
     public const string DeviceGuard = @"SYSTEM\CurrentControlSet\Control\DeviceGuard";
+    public const string DeviceGuardPolicy = @"SOFTWARE\Policies\Microsoft\Windows\DeviceGuard";
     public const string DeviceGuardVbsValue = "EnableVirtualizationBasedSecurity";
     public const string HvciScenario = @"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity";
     public const string HvciEnabledValue = "Enabled";

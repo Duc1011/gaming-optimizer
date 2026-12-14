@@ -287,7 +287,7 @@ public interface ISystemCommandService
 
     bool DeleteBcdValue(string key);
 
-    IReadOnlyList<string> GetDefenderExclusions();
+    IReadOnlyList<string>? GetDefenderExclusions();
 
     bool AddDefenderExclusion(string folderPath);
 
@@ -300,6 +300,12 @@ public interface ISystemCommandService
     bool? GetMemoryCompressionEnabled();
 
     bool SetMemoryCompressionEnabled(bool enabled);
+
+    /// <summary>True when BitLocker protection is active on the system drive, false when off, null when unknown.</summary>
+    bool? IsSystemDriveBitLockerProtected() => null;
+
+    /// <summary>Temporarily suspends BitLocker on the system drive for rebootCount reboots before BCD changes.</summary>
+    bool SuspendSystemDriveBitLocker(int rebootCount = 1) => false;
 }
 
 public interface ICommandRunner

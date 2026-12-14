@@ -103,6 +103,9 @@ public sealed class TweakOptions
     /// <summary>Desired NVIDIA Shader Disk Cache max size in MB (default 10 GB; 0xFFFFFFFF = Unlimited).</summary>
     public uint NvidiaShaderCacheMb { get; set; } = NvApiConstants.ShaderCache10Gb;
 
+    /// <summary>Explicit user override to allow VBS/HVCI toggle even when Vanguard/FACEIT anti-cheat is detected.</summary>
+    public bool ForceVbsWithAntiCheat { get; set; }
+
     // Registry values ("HKLM\path\value") whose write was denied by OS ACLs. Persisted in state.json so a fresh
     // app instance after a reboot still knows they are OS-locked and does not report "not optimal" for them.
     private readonly ConcurrentDictionary<string, byte> _osLockedKeys = new(StringComparer.OrdinalIgnoreCase);

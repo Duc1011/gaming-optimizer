@@ -125,8 +125,14 @@ public static class NvApiConstants
     /// <summary>Texture Filtering - Anisotropic sample optimization (PS_TEXFILTER_ANISO_OPTS2_ID): 0 = Off, 1 = On.</summary>
     public const uint TexFilterAnisoOpts2Id = 0x00E73211;
 
-    /// <summary>Texture Filtering - Trilinear optimization (PS_TEXFILTER_BILINEAR_IN_ANISO_ID): 0 = Off, 1 = On.</summary>
-    public const uint TexFilterTrilinearOptId = 0x0084CD70;
+    /// <summary>Texture Filtering - Anisotropic filter optimization (PS_TEXFILTER_BILINEAR_IN_ANISO_ID): 0 = Off, 1 = On.</summary>
+    public const uint TexFilterBilinearInAnisoId = 0x0084CD70;
+
+    /// <summary>Backward-compatible alias for <see cref="TexFilterBilinearInAnisoId"/>.</summary>
+    public const uint TexFilterTrilinearOptId = TexFilterBilinearInAnisoId;
+
+    /// <summary>Texture Filtering - Trilinear optimization (PS_TEXFILTER_DISABLE_TRILIN_SLOPE_ID): inverted (0 = On, 1 = Off).</summary>
+    public const uint TexFilterDisableTrilinSlopeId = 0x002ECAF2;
 
     /// <summary>Texture Filtering - Negative LOD bias (PS_TEXFILTER_NO_NEG_LODBIAS_ID): 0 = Allow, 1 = Clamp.</summary>
     public const uint TexFilterNoNegLodBiasId = 0x0019BB68;

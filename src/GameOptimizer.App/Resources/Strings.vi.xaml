@@ -25,11 +25,11 @@
     <sys:String x:Key="Str.Preset.Cool">Siêu mát</sys:String>
     <sys:String x:Key="Str.Preset.CoolTip">Siêu mát = Cân bằng + tắt Turbo Boost CPU khi cắm sạc (laptop): máy mát và êm nhất, game nặng CPU có thể giảm FPS. Tự gỡ các mục chỉ dành cho Esports — không cần khởi động lại.</sys:String>
     <sys:String x:Key="Str.Preset.Balanced">Cân bằng</sys:String>
-    <sys:String x:Key="Str.Preset.BalancedTip">Cân bằng tinh chỉnh Windows an toàn, gồm GameDVR, Tối ưu Game Cửa sổ, hiệu ứng giao diện, MMCSS và tắt tác vụ Telemetry định kỳ. Khi chuyển từ Siêu mát, app trả chế độ Turbo Boost về giá trị gốc.</sys:String>
+    <sys:String x:Key="Str.Preset.BalancedTip">Cân bằng tinh chỉnh Windows an toàn, gồm GameDVR, Tối ưu Game Cửa sổ, hiệu ứng giao diện và MMCSS. Khi chuyển từ Siêu mát, app trả chế độ Turbo Boost về giá trị gốc.</sys:String>
     <sys:String x:Key="Str.Preset.Competitive">Esports</sys:String>
-    <sys:String x:Key="Str.Preset.CompetitiveTip">Esports thêm các mục hiệu năng theo phần cứng: Power Plan, Core Parking (desktop), PCIe ASPM, tắt ngủ sâu NVMe (NOPPME), AMD ULPS &amp; AMD Large Page. Hồ sơ theo game được quản lý trong NVIDIA App hoặc Tùy chỉnh.</sys:String>
+    <sys:String x:Key="Str.Preset.CompetitiveTip">Esports thêm các mục hiệu năng theo phần cứng: Power Plan, Core Parking (desktop), PCIe ASPM và AMD ULPS. Hồ sơ theo game được quản lý trong NVIDIA App hoặc Tùy chỉnh.</sys:String>
     <sys:String x:Key="Str.Preset.Custom">Tùy chỉnh</sys:String>
-    <sys:String x:Key="Str.Preset.CustomTip">Tùy chỉnh: chọn từng mục chi tiết, gồm NVAPI DRS, ngoại lệ Defender, dịch vụ nền, nén RAM/Large Pages, HAGS, MPO, mạng và các mục Chuyên sâu (VBS/HVCI, CPU Mitigations, Dynamic Tick, IRQ Affinity).</sys:String>
+    <sys:String x:Key="Str.Preset.CustomTip">Tùy chỉnh: chọn từng mục chi tiết, gồm tác vụ Telemetry định kỳ, NVMe NOPPME, AMD Large Page, NVAPI DRS, ngoại lệ Defender, dịch vụ nền, nén RAM/Large Pages, HAGS, MPO, mạng và các mục Chuyên sâu (VBS/HVCI, CPU Mitigations, Dynamic Tick, IRQ Affinity).</sys:String>
     <sys:String x:Key="Str.Button.OptimizeBottom">1 CHẠM</sys:String>
     <sys:String x:Key="Str.Button.DryRun">Xem trước (Dry-Run)</sys:String>
     <sys:String x:Key="Str.Button.RestoreBig">↺  Khôi phục mặc định (hoàn tác 1 chạm)</sys:String>
@@ -65,6 +65,7 @@
     <sys:String x:Key="Str.Tools.CpuSetPinning">Ghim CPU Sets (P-Core / V-Cache CCD) &amp; I/O Priority</sys:String>
     <sys:String x:Key="Str.Tools.CpuSetPinningTip">Trên CPU Intel Hybrid (P/E-core) hoặc AMD X3D 2-CCD: ghim game lên P-Core / CCD 3D V-Cache, đẩy ứng dụng nền sang E-Core / CCD phụ và giảm I/O + Page Priority. Tự khôi phục khi thoát game.</sys:String>
     <sys:String x:Key="Str.Tools.TimerRes">Giữ Timer 0.5 ms (chỉ khi cắm sạc)</sys:String>
+    <sys:String x:Key="Str.Tools.TimerResNeedGlobal">Giữ Timer 0.5 ms (cần Global Timer)</sys:String>
     <sys:String x:Key="Str.Tools.TimerResTip">Yêu cầu độ phân giải timer 0.5 ms trong lúc Gaming Boost bật (tự nhả ngay khi rút sạc dùng pin hoặc tắt Gaming Boost). Trên Windows 11 cần bật thêm Global Timer để áp dụng cho game.</sys:String>
     <sys:String x:Key="Str.Tools.AutoStandby">Tự dọn Standby RAM khi RAM trống &lt; 1 GB</sys:String>
     <sys:String x:Key="Str.Tools.AutoStandbyTip">Tự động dọn bộ nhớ Standby (kiểu ISLC) khi RAM trống thật sự dưới 1 GB và Standby từ 1 GB trở lên (tối đa mỗi 30 giây).</sys:String>

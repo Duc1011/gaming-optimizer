@@ -593,6 +593,10 @@ public sealed class FakeServiceController : IWindowsServiceController
 
     public int Mutations { get; private set; }
 
+    public int StopCalls { get; private set; }
+
+    public bool FailStop { get; set; }
+
     public FakeServiceController Seed(string name, WindowsServiceStartType startType, bool running)
     {
         Services[name] = (startType, running);
@@ -621,7 +625,8 @@ public sealed class FakeServiceController : IWindowsServiceController
 
     public bool Stop(string serviceName, TimeSpan? timeout = null)
     {
-        if (!Services.TryGetValue(serviceName, out var s))
+        StopCalls++;
+        if (FailStop || !Services.TryGetValue(serviceName, out var s))
         {
             return false;
         }
@@ -730,6 +735,14 @@ public sealed class FakeSystemCommandService : ISystemCommandService
 
     public bool FailWrites { get; set; }
 
+    public bool SimulateDefenderReadFailure { get; set; }
+
+    public bool? BitLockerProtected { get; set; } = false;
+
+    public bool SuspendBitLockerSucceeds { get; set; } = true;
+
+    public int BitLockerSuspendCalls { get; private set; }
+
     public string? ReadBcdValue(string key) =>
         BcdValues.TryGetValue(key, out var val) ? val : null;
 
@@ -757,7 +770,22 @@ public sealed class FakeSystemCommandService : ISystemCommandService
         return true;
     }
 
-    public IReadOnlyList<string> GetDefenderExclusions() => DefenderExclusions.ToList();
+    public bool? IsSystemDriveBitLockerProtected() => BitLockerProtected;
+
+    public bool SuspendSystemDriveBitLocker(int rebootCount = 1)
+    {
+        BitLockerSuspendCalls++;
+        if (FailWrites || !SuspendBitLockerSucceeds)
+        {
+            return false;
+        }
+
+        Mutations++;
+        return true;
+    }
+
+    public IReadOnlyList<string>? GetDefenderExclusions() =>
+        SimulateDefenderReadFailure ? null : DefenderExclusions.ToList();
 
     public bool AddDefenderExclusion(string folderPath)
     {

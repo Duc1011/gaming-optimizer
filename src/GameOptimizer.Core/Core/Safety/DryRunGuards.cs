@@ -314,7 +314,7 @@ public sealed class NullSystemCommandService : ISystemCommandService
 
     public bool DeleteBcdValue(string key) => false;
 
-    public IReadOnlyList<string> GetDefenderExclusions() => Array.Empty<string>();
+    public IReadOnlyList<string>? GetDefenderExclusions() => null;
 
     public bool AddDefenderExclusion(string folderPath) => false;
 
@@ -327,6 +327,10 @@ public sealed class NullSystemCommandService : ISystemCommandService
     public bool? GetMemoryCompressionEnabled() => null;
 
     public bool SetMemoryCompressionEnabled(bool enabled) => false;
+
+    public bool? IsSystemDriveBitLockerProtected() => null;
+
+    public bool SuspendSystemDriveBitLocker(int rebootCount = 1) => false;
 }
 
 internal sealed class ReadOnlySystemCommandService : ISystemCommandService
@@ -337,11 +341,13 @@ internal sealed class ReadOnlySystemCommandService : ISystemCommandService
 
     public string? ReadBcdValue(string key) => _inner.ReadBcdValue(key);
 
-    public IReadOnlyList<string> GetDefenderExclusions() => _inner.GetDefenderExclusions();
+    public IReadOnlyList<string>? GetDefenderExclusions() => _inner.GetDefenderExclusions();
 
     public bool? GetProcessCfgDisabled(string executableName) => _inner.GetProcessCfgDisabled(executableName);
 
     public bool? GetMemoryCompressionEnabled() => _inner.GetMemoryCompressionEnabled();
+
+    public bool? IsSystemDriveBitLockerProtected() => _inner.IsSystemDriveBitLockerProtected();
 
     public bool SetBcdValue(string key, string value) =>
         throw new DryRunViolationException($"SystemCommand.SetBcdValue({key}={value})");
@@ -360,4 +366,7 @@ internal sealed class ReadOnlySystemCommandService : ISystemCommandService
 
     public bool SetMemoryCompressionEnabled(bool enabled) =>
         throw new DryRunViolationException($"SystemCommand.SetMemoryCompressionEnabled({enabled})");
+
+    public bool SuspendSystemDriveBitLocker(int rebootCount = 1) =>
+        throw new DryRunViolationException($"SystemCommand.SuspendSystemDriveBitLocker({rebootCount})");
 }
