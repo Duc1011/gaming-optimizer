@@ -335,17 +335,32 @@ public sealed class TweakOrchestrator
         var dns = fresh.Ipv4DnsByAdapter?.Where(entry => existing.Ipv4DnsByAdapter?.Keys
             .Contains(entry.Key, StringComparer.OrdinalIgnoreCase) != true).ToList();
         var ownedPowerSchemes = fresh.OwnedPowerSchemeIds?.Where(id => existing.OwnedPowerSchemeIds?.Contains(id) != true).ToList();
+        var extraData = fresh.Data.Where(kv => !existing.Data.ContainsKey(kv.Key)).ToList();
         if (registry.Count == 0 && power is not { Count: > 0 } && dns is not { Count: > 0 }
-            && ownedPowerSchemes is not { Count: > 0 })
+            && ownedPowerSchemes is not { Count: > 0 } && extraData.Count == 0)
         {
             return existing;
+        }
+
+        Dictionary<string, string> mergedData;
+        if (extraData.Count > 0)
+        {
+            mergedData = new Dictionary<string, string>(existing.Data, StringComparer.Ordinal);
+            foreach (var kv in extraData)
+            {
+                mergedData[kv.Key] = kv.Value;
+            }
+        }
+        else
+        {
+            mergedData = existing.Data;
         }
 
         return new TweakSnapshot
         {
             TweakId = existing.TweakId,
             CapturedAtUtc = existing.CapturedAtUtc,
-            Data = existing.Data,
+            Data = mergedData,
             Registry = existing.Registry.Concat(registry).ToList(),
             PowerAcValues = power is { Count: > 0 } ? (existing.PowerAcValues ?? []).Concat(power).ToList() : existing.PowerAcValues,
             Ipv4DnsByAdapter = dns is { Count: > 0 }

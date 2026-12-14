@@ -36,13 +36,21 @@ public partial class MainWindow : Window
     /// <summary>Raised when X hid the window to the tray (the app keeps running).</summary>
     public event EventHandler? HiddenToTray;
 
-    private async void OnLoaded(object sender, RoutedEventArgs e) => await EnsureInitializedAsync();
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        _viewModel.SetWindowVisible(true);
+        await EnsureInitializedAsync();
+    }
 
     /// <summary>Hardware detection etc. runs once, whether the window opens normally or starts hidden (--tray).</summary>
     public Task EnsureInitializedAsync() => _initialization ??= _viewModel.InitializeAsync();
 
     /// <summary>Start-up from "Khởi động cùng Windows": initialize (auto Gaming Boost) without showing the window.</summary>
-    public void StartHidden() => _ = EnsureInitializedAsync();
+    public void StartHidden()
+    {
+        _viewModel.SetWindowVisible(false);
+        _ = EnsureInitializedAsync();
+    }
 
     public void ShowFromTray()
     {
@@ -50,6 +58,8 @@ public partial class MainWindow : Window
         {
             Show();
         }
+
+        _viewModel.SetWindowVisible(true);
 
         if (WindowState == WindowState.Minimized)
         {
@@ -73,6 +83,8 @@ public partial class MainWindow : Window
 
         _exitRequested = true;
         Close();
+        // If launched hidden (--tray) and never shown, WPF Close() skips OnClosing — guarantee cleanup now.
+        DisposeViewModelOnce();
         return true;
     }
 
@@ -88,6 +100,7 @@ public partial class MainWindow : Window
         if (!_exitRequested && _viewModel.CloseToTray)
         {
             e.Cancel = true;
+            _viewModel.SetWindowVisible(false);
             Hide();
             HiddenToTray?.Invoke(this, EventArgs.Empty);
             return;

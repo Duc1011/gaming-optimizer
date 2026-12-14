@@ -148,7 +148,7 @@ public sealed class WindowsSystemCommandService : ISystemCommandService
         var escaped = EscapePsSingleQuoted(name);
         var cmd = disabled
             ? $"Set-ProcessMitigation -Name '{escaped}' -Disable CFG"
-            : $"Set-ProcessMitigation -Name '{escaped}' -Reset CFG";
+            : $"Set-ProcessMitigation -Name '{escaped}' -Remove -Disable CFG";
         var r = _runner.Run(
             ProcessRunner.WindowsPowerShell,
             new[] { "-NoProfile", "-NonInteractive", "-Command", cmd },
@@ -186,6 +186,21 @@ public sealed class WindowsSystemCommandService : ISystemCommandService
             new[] { "-NoProfile", "-NonInteractive", "-Command", cmd },
             Timeout);
         return r.Success;
+    }
+
+    /// <summary>True when a localized bcdedit boolean value means Yes / Enabled (English, Vietnamese, etc.).</summary>
+    public static bool IsBcdAffirmative(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "yes" or "true" or "1" or "có" or "ja" or "oui" or "sí" or "sim" or "да" or "はい" or "是" => true,
+            _ => false,
+        };
     }
 
     /// <summary>Parses a key's value from "bcdedit /enum {current}" output (pure, unit-testable).</summary>

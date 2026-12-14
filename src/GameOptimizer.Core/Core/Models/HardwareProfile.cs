@@ -69,6 +69,12 @@ public sealed record HardwareProfile
     /// <summary>Rated / maximum RAM speed in MT/s (Win32_PhysicalMemory.Speed).</summary>
     public int RamMaxSpeedMhz { get; init; }
 
+    /// <summary>SMBIOS memory FormFactor (8 = DIMM, 12 = SODIMM, 0 = unknown; other values often indicate soldered LPDDR).</summary>
+    public int RamFormFactor { get; init; }
+
+    /// <summary>True when SMBIOS reports soldered LPDDR memory (LPDDR/LPDDR2/LPDDR3/LPDDR4/LPDDR5).</summary>
+    public bool IsRamSolderedLpddr { get; init; }
+
     /// <summary>Current primary display refresh rate in Hz (0 when unknown).</summary>
     public int CurrentRefreshHz { get; init; }
 
@@ -106,8 +112,8 @@ public sealed record HardwareProfile
     /// <summary>True when both an integrated GPU and a discrete GPU are present (Optimus / dual-GPU).</summary>
     public bool IsDualGpu => Gpus.Any(g => g.IsIntegrated) && Gpus.Any(g => !g.IsIntegrated);
 
-    /// <summary>True when only 1 physical RAM stick is populated (Single-Channel bottleneck).</summary>
-    public bool IsLikelySingleChannel => RamDimmCount == 1;
+    /// <summary>True when only 1 socketed DIMM/SODIMM stick is populated (avoids false positives on soldered LPDDR laptops).</summary>
+    public bool IsLikelySingleChannel => RamDimmCount == 1 && !IsRamSolderedLpddr && RamFormFactor is 0 or 8 or 12;
 
     /// <summary>True when RAM is running below its rated speed (XMP / EXPO / DOCP likely disabled).</summary>
     public bool IsRamBelowRatedSpeed => RamConfiguredMhz > 0 && RamMaxSpeedMhz > 0 && RamConfiguredMhz < RamMaxSpeedMhz - 100;

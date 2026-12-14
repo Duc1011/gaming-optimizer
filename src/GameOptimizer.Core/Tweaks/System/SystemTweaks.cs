@@ -746,18 +746,8 @@ public sealed class NvmePowerTweak : TweakBase
         var active = power.GetActiveScheme();
         if (active is not null)
         {
-            snapshot.Data["Scheme"] = active.Value.ToString();
-            var noppme = power.ReadAcValueIndex(active.Value, PowerGuids.SubDisk, PowerGuids.NvmeNoppme);
-            if (noppme is not null)
-            {
-                snapshot.Data["Noppme"] = noppme.Value.ToString(CultureInfo.InvariantCulture);
-            }
-
-            var idle = power.ReadAcValueIndex(active.Value, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout);
-            if (idle is not null)
-            {
-                snapshot.Data["IdleTimeout"] = idle.Value.ToString(CultureInfo.InvariantCulture);
-            }
+            CaptureAcPowerValue(context, snapshot, active.Value, PowerGuids.SubDisk, PowerGuids.NvmeNoppme);
+            CaptureAcPowerValue(context, snapshot, active.Value, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout);
         }
 
         return snapshot;
@@ -772,8 +762,8 @@ public sealed class NvmePowerTweak : TweakBase
             return Result(TweakOutcome.Failed, "Không đọc được Power Plan đang dùng.");
         }
 
-        var noppme = power.ReadAcValueIndex(active.Value, PowerGuids.SubDisk, PowerGuids.NvmeNoppme);
-        var idle = power.ReadAcValueIndex(active.Value, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout);
+        var noppme = GetCapturedAcPowerValue(context, active.Value, PowerGuids.SubDisk, PowerGuids.NvmeNoppme);
+        var idle = GetCapturedAcPowerValue(context, active.Value, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout);
         if (noppme is null && idle is null)
         {
             return Result(TweakOutcome.Skipped, "Plan hiện tại không hỗ trợ tham số NVMe NOPPME / Idle Timeout.");
@@ -819,34 +809,13 @@ public sealed class NvmePowerTweak : TweakBase
             : Result(TweakOutcome.Failed, "powrprof không ghi được một phần thiết lập NVMe.", changes);
     }
 
-    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
-    {
-        if (!snapshot.Data.TryGetValue("Scheme", out var schemeText) || !Guid.TryParse(schemeText, out var scheme))
-        {
-            return Reverted("Không có giá trị nguồn NVMe gốc để khôi phục.");
-        }
-
-        var power = context.Services.Power;
-        if (power.ListSchemes().All(s => s.Id != scheme))
-        {
-            return Reverted("Power Plan gốc không còn tồn tại — bỏ qua.");
-        }
-
-        var ok = true;
-        if (snapshot.Data.TryGetValue("Noppme", out var noppmeText)
-            && uint.TryParse(noppmeText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var origNoppme))
-        {
-            ok &= power.WriteAcValueIndex(scheme, PowerGuids.SubDisk, PowerGuids.NvmeNoppme, origNoppme);
-        }
-
-        if (snapshot.Data.TryGetValue("IdleTimeout", out var idleText)
-            && uint.TryParse(idleText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var origIdle))
-        {
-            ok &= power.WriteAcValueIndex(scheme, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout, origIdle);
-        }
-
-        return ok ? Reverted() : Result(TweakOutcome.Failed, "Không khôi phục được thiết lập nguồn NVMe gốc.");
-    }
+    public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot) =>
+        RevertAcPowerValues(
+            context,
+            snapshot,
+            PowerGuids.SubDisk,
+            (PowerGuids.NvmeNoppme, "Noppme"),
+            (PowerGuids.NvmeIdleTimeout, "IdleTimeout"));
 
     public override bool Verify(TweakContext context) => GetCurrentState(context).IsOptimal;
 }
@@ -1088,6 +1057,9 @@ public sealed class DefenderGameExclusionTweak : TweakBase
             : new TweakState(false, $"{covered}/{folders.Count} thư mục đã có trong ngoại lệ Defender");
     }
 
+    private static string NormalizeFolderKey(string folder) =>
+        folder.Trim().Trim('"').TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
     public override TweakSnapshot? CaptureSnapshot(TweakContext context)
     {
         var snapshot = NewSnapshot();
@@ -1098,8 +1070,14 @@ public sealed class DefenderGameExclusionTweak : TweakBase
         }
 
         var existing = new HashSet<string>(context.Services.SystemCommands.GetDefenderExclusions(), StringComparer.OrdinalIgnoreCase);
-        var toAdd = folders.Where(f => !existing.Contains(f)).ToList();
-        snapshot.Data["AddedDirs"] = string.Join("\n", toAdd);
+        foreach (var dir in folders)
+        {
+            if (!existing.Contains(dir))
+            {
+                snapshot.Data[$"Dir:{NormalizeFolderKey(dir)}"] = "1";
+            }
+        }
+
         return snapshot;
     }
 
@@ -1141,13 +1119,39 @@ public sealed class DefenderGameExclusionTweak : TweakBase
 
     public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
     {
-        if (!snapshot.Data.TryGetValue("AddedDirs", out var raw) || string.IsNullOrWhiteSpace(raw))
+        var dirs = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (key, value) in snapshot.Data)
+        {
+            if (key.StartsWith("Dir:", StringComparison.Ordinal) && value == "1")
+            {
+                var dir = key[4..];
+                if (!string.IsNullOrWhiteSpace(dir) && seen.Add(dir))
+                {
+                    dirs.Add(dir);
+                }
+            }
+        }
+
+        // Backward-compatible support for legacy single-string "AddedDirs" snapshots.
+        if (snapshot.Data.TryGetValue("AddedDirs", out var legacyRaw) && !string.IsNullOrWhiteSpace(legacyRaw))
+        {
+            foreach (var dir in legacyRaw.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (seen.Add(dir))
+                {
+                    dirs.Add(dir);
+                }
+            }
+        }
+
+        if (dirs.Count == 0)
         {
             return Reverted("Không có ngoại lệ Defender do app thêm để gỡ bỏ.");
         }
 
         var cmd = context.Services.SystemCommands;
-        var dirs = raw.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var ok = true;
         foreach (var dir in dirs)
         {
@@ -1155,7 +1159,7 @@ public sealed class DefenderGameExclusionTweak : TweakBase
         }
 
         return ok
-            ? Reverted($"Đã gỡ {dirs.Length} ngoại lệ Windows Defender do app thêm (giữ nguyên ngoại lệ cũ của bạn).")
+            ? Reverted($"Đã gỡ {dirs.Count} ngoại lệ Windows Defender do app thêm (giữ nguyên ngoại lệ cũ của bạn).")
             : Result(TweakOutcome.Failed, "Không gỡ được toàn bộ ngoại lệ Windows Defender.");
     }
 
@@ -1578,10 +1582,9 @@ public sealed class VbsToggleTweak : TweakBase
             return Result(TweakOutcome.WouldApply, $"Sẽ cấu hình tắt VBS / Core Isolation ({changes.Count} mục, cần khởi động lại).", changes);
         }
 
-        var ok = true;
-        if (needBcd)
+        if (needBcd && !cmd.SetBcdValue(BcdKey, "off"))
         {
-            ok &= cmd.SetBcdValue(BcdKey, "off");
+            return Result(TweakOutcome.Failed, "Không đặt được BCDEdit vsmlaunchtype = off — chưa thay đổi Registry.", changes);
         }
 
         if (needVbs)
@@ -1594,9 +1597,7 @@ public sealed class VbsToggleTweak : TweakBase
             reg.SetValue(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue, RegValue.DWord(0));
         }
 
-        return ok
-            ? Result(TweakOutcome.Applied, "Đã cấu hình tắt VBS / HVCI (cần khởi động lại; nếu máy khóa EFI hãy tắt thêm trong Windows Security).", changes)
-            : Result(TweakOutcome.Failed, "Không đặt được BCDEdit vsmlaunchtype = off.", changes);
+        return Result(TweakOutcome.Applied, "Đã cấu hình tắt VBS / HVCI (cần khởi động lại; nếu máy khóa EFI hãy tắt thêm trong Windows Security).", changes);
     }
 
     public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)

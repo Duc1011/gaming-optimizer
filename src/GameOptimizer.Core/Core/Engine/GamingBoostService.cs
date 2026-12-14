@@ -32,10 +32,14 @@ public sealed class GamingBoostService : IDisposable
     private DateTime? _focusLostSinceUtc;
     private DateTime? _lastBackgroundSampleAt;
     private DateTime _lastPurgeUtc = DateTime.MinValue;
+    private bool _enableTimerResolution;
+    private bool _serviceTransitionInFlight;
     private Dictionary<int, BackgroundCpuSample> _backgroundSamples = new();
     private ProcessAdjustment? _boostedGame;
     private readonly Dictionary<int, ProcessAdjustment> _throttledHogs = new();
     private HashSet<string> _customGameProcesses = new(StringComparer.OrdinalIgnoreCase);
+
+    private enum ServiceAction { None, Pause, Resume }
 
     private sealed record ProcessAdjustment(
         int Pid,
@@ -97,7 +101,50 @@ public sealed class GamingBoostService : IDisposable
     public bool EnableCpuSetPinning { get; set; } = true;
 
     /// <summary>Opt-in AC-only 0.5 ms Timer Resolution while Gaming Boost is active (auto-released on battery &amp; Stop).</summary>
-    public bool EnableTimerResolution { get; set; }
+    public bool EnableTimerResolution
+    {
+        get => _enableTimerResolution;
+        set
+        {
+            var changed = false;
+            lock (_gate)
+            {
+                if (_enableTimerResolution == value)
+                {
+                    return;
+                }
+
+                _enableTimerResolution = value;
+                if (IsActive)
+                {
+                    changed = SyncTimerResolutionLocked();
+                }
+            }
+
+            if (changed)
+            {
+                StateChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+    }
+
+    /// <summary>Immediately synchronizes runtime timer resolution state without waiting for the background poll interval.</summary>
+    public void RequestImmediateSync()
+    {
+        var changed = false;
+        lock (_gate)
+        {
+            if (IsActive)
+            {
+                changed = SyncTimerResolutionLocked();
+            }
+        }
+
+        if (changed)
+        {
+            StateChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
 
     /// <summary>Opt-in threshold-gated Standby List auto-cleaner (Free &lt; 1024 MB &amp;&amp; Standby &gt;= 1024 MB, max once / 30s).</summary>
     public bool EnableAutoStandbyPurge { get; set; }
@@ -137,6 +184,7 @@ public sealed class GamingBoostService : IDisposable
 
     public void Stop()
     {
+        var resumeSearch = false;
         lock (_gate)
         {
             if (!IsActive)
@@ -150,10 +198,20 @@ public sealed class GamingBoostService : IDisposable
 
             ReleaseTimerResolutionLocked();
             RestoreAllProcessesLocked(logRestore: true);
-            ResumeSearchServiceLocked();
+            resumeSearch = IsSearchServicePaused;
+            IsSearchServicePaused = false;
             ClearForegroundGame();
             IsActive = false;
             _log.Info("Gaming Boost tắt.");
+        }
+
+        // Run SCM service resume OUTSIDE _gate so we never deadlock or stall callers waiting on _gate.
+        if (resumeSearch && _serviceController is not null)
+        {
+            if (_serviceController.Start(SearchServiceName, TimeSpan.FromSeconds(5)))
+            {
+                _log.Info("Gaming Boost: đã khởi động lại Windows Search (WSearch).");
+            }
         }
 
         StateChanged?.Invoke(this, EventArgs.Empty);
@@ -165,6 +223,7 @@ public sealed class GamingBoostService : IDisposable
     private void CheckOnce(DateTime now, CancellationToken cancellationToken)
     {
         var stateChanged = false;
+        var serviceAction = ServiceAction.None;
 
         lock (_gate)
         {
@@ -174,14 +233,92 @@ public sealed class GamingBoostService : IDisposable
             }
 
             stateChanged |= SyncTimerResolutionLocked();
-            stateChanged |= UpdateProcessBoostLocked(now);
+            stateChanged |= UpdateProcessBoostLocked(now, out serviceAction);
             stateChanged |= CheckAutoStandbyPurgeLocked(now);
+            if (serviceAction != ServiceAction.None)
+            {
+                _serviceTransitionInFlight = true;
+            }
+        }
+
+        // Execute WSearch SCM Stop/Start outside _gate so Stop() / UI property toggles never block for 5–10 s.
+        if (serviceAction != ServiceAction.None)
+        {
+            stateChanged |= ExecuteServiceActionOutsideLock(serviceAction);
         }
 
         if (stateChanged)
         {
             StateChanged?.Invoke(this, EventArgs.Empty);
         }
+    }
+
+    private bool ExecuteServiceActionOutsideLock(ServiceAction action)
+    {
+        if (_serviceController is null)
+        {
+            lock (_gate)
+            {
+                _serviceTransitionInFlight = false;
+            }
+
+            return false;
+        }
+
+        if (action == ServiceAction.Pause)
+        {
+            var paused = _serviceController.IsRunning(SearchServiceName)
+                && _serviceController.Stop(SearchServiceName, TimeSpan.FromSeconds(5));
+            var mustUndo = false;
+            lock (_gate)
+            {
+                _serviceTransitionInFlight = false;
+                if (paused)
+                {
+                    if (!IsActive || !EnableServicePause || _foregroundGamePid is null)
+                    {
+                        mustUndo = true;
+                    }
+                    else
+                    {
+                        IsSearchServicePaused = true;
+                        _log.Info("Gaming Boost: đã tạm dừng Windows Search (WSearch) trong phiên chơi.");
+                        return true;
+                    }
+                }
+            }
+
+            if (mustUndo)
+            {
+                _serviceController.Start(SearchServiceName, TimeSpan.FromSeconds(5));
+            }
+
+            return false;
+        }
+
+        if (action == ServiceAction.Resume)
+        {
+            var started = _serviceController.Start(SearchServiceName, TimeSpan.FromSeconds(5));
+            lock (_gate)
+            {
+                _serviceTransitionInFlight = false;
+                IsSearchServicePaused = false;
+            }
+
+            if (started)
+            {
+                _log.Info("Gaming Boost: đã khởi động lại Windows Search (WSearch).");
+            }
+
+            return true;
+        }
+
+        lock (_gate)
+        {
+            _serviceTransitionInFlight = false;
+        }
+
+        return false;
     }
 
     private bool SyncTimerResolutionLocked()
@@ -221,7 +358,8 @@ public sealed class GamingBoostService : IDisposable
 
     private bool CheckAutoStandbyPurgeLocked(DateTime now)
     {
-        if (!EnableAutoStandbyPurge || now - _lastPurgeUtc < MinPurgeInterval)
+        // Only purge Standby cache during an active game session (never during normal desktop/browser work).
+        if (!EnableAutoStandbyPurge || _foregroundGamePid is null || now - _lastPurgeUtc < MinPurgeInterval)
         {
             return false;
         }
@@ -244,14 +382,15 @@ public sealed class GamingBoostService : IDisposable
         return false;
     }
 
-    private bool UpdateProcessBoostLocked(DateTime now)
+    private bool UpdateProcessBoostLocked(DateTime now, out ServiceAction serviceAction)
     {
+        serviceAction = ServiceAction.None;
         if (_processBoost is null)
         {
             return false;
         }
 
-        var wantsAnyGameFeature = EnableProcessBoost || EnableBackgroundThrottle || EnableCpuSetPinning || EnableServicePause;
+        var wantsAnyGameFeature = EnableProcessBoost || EnableBackgroundThrottle || EnableCpuSetPinning || EnableServicePause || EnableAutoStandbyPurge;
         var fg = wantsAnyGameFeature ? _processBoost.GetForegroundProcess() : null;
         var fgIsGame = fg is not null && ProcessBoostRules.IsLikelyGame(fg, _customGameProcesses);
 
@@ -259,6 +398,11 @@ public sealed class GamingBoostService : IDisposable
         {
             if (_foregroundGamePid is null)
             {
+                if (IsSearchServicePaused && !_serviceTransitionInFlight && _serviceController is not null)
+                {
+                    serviceAction = ServiceAction.Resume;
+                }
+
                 return false;
             }
 
@@ -275,7 +419,11 @@ public sealed class GamingBoostService : IDisposable
             }
 
             RestoreAllProcessesLocked(logRestore: false);
-            ResumeSearchServiceLocked();
+            if (IsSearchServicePaused && !_serviceTransitionInFlight && _serviceController is not null)
+            {
+                serviceAction = ServiceAction.Resume;
+            }
+
             ClearForegroundGame();
             return true;
         }
@@ -342,54 +490,19 @@ public sealed class GamingBoostService : IDisposable
             _backgroundSamples.Clear();
         }
 
-        if (EnableServicePause)
+        if (!_serviceTransitionInFlight && _serviceController is not null)
         {
-            changed |= PauseSearchServiceLocked();
-        }
-        else if (IsSearchServicePaused)
-        {
-            ResumeSearchServiceLocked();
-            changed = true;
+            if (EnableServicePause && !IsSearchServicePaused)
+            {
+                serviceAction = ServiceAction.Pause;
+            }
+            else if (!EnableServicePause && IsSearchServicePaused)
+            {
+                serviceAction = ServiceAction.Resume;
+            }
         }
 
         return changed;
-    }
-
-    private bool PauseSearchServiceLocked()
-    {
-        if (IsSearchServicePaused || _serviceController is null)
-        {
-            return false;
-        }
-
-        if (!_serviceController.IsRunning(SearchServiceName))
-        {
-            return false;
-        }
-
-        if (_serviceController.Stop(SearchServiceName, TimeSpan.FromSeconds(5)))
-        {
-            IsSearchServicePaused = true;
-            _log.Info("Gaming Boost: đã tạm dừng Windows Search (WSearch) trong phiên chơi.");
-            return true;
-        }
-
-        return false;
-    }
-
-    private void ResumeSearchServiceLocked()
-    {
-        if (!IsSearchServicePaused || _serviceController is null)
-        {
-            IsSearchServicePaused = false;
-            return;
-        }
-
-        IsSearchServicePaused = false;
-        if (_serviceController.Start(SearchServiceName, TimeSpan.FromSeconds(5)))
-        {
-            _log.Info("Gaming Boost: đã khởi động lại Windows Search (WSearch).");
-        }
     }
 
     private bool ThrottleBackgroundHogsLocked(int activeGamePid, DateTime now, uint[]? secondaryCpuSets)

@@ -149,12 +149,16 @@ public sealed class BoostLifecycleTests
         var native = new FakeNative { CurrentPowerSource = PowerSource.Ac };
         using var boost = new GamingBoostService(native, NullLogSink.Instance)
         {
-            EnableTimerResolution = true,
+            EnableTimerResolution = false,
         };
 
         var now = DateTime.UtcNow;
         boost.Start();
-        Assert.True(boost.IsTimerHeld, "AC holds 0.5 ms timer on Start");
+        Assert.False(boost.IsTimerHeld, "disabled initially");
+
+        // Toggling EnableTimerResolution while Boost is active must sync immediately without waiting for CheckOnce.
+        boost.EnableTimerResolution = true;
+        Assert.True(boost.IsTimerHeld, "immediate sync acquires 0.5 ms timer on AC");
         Assert.True(native.TimerHeld);
 
         // Switching to battery must immediately release the timer on next check.
@@ -163,11 +167,17 @@ public sealed class BoostLifecycleTests
         Assert.False(boost.IsTimerHeld, "battery releases timer");
         Assert.False(native.TimerHeld);
 
-        // Plugging AC back in re-acquires timer, and Stop releases it.
+        // Plugging AC back in re-acquires timer; toggling off while active immediately releases it.
         native.CurrentPowerSource = PowerSource.Ac;
         boost.CheckOnce(now.AddSeconds(6));
         Assert.True(boost.IsTimerHeld, "AC re-acquires timer");
 
+        boost.EnableTimerResolution = false;
+        Assert.False(boost.IsTimerHeld, "immediate sync releases timer when toggled off");
+        Assert.False(native.TimerHeld);
+
+        boost.EnableTimerResolution = true;
+        Assert.True(boost.IsTimerHeld);
         boost.Stop();
         Assert.False(boost.IsTimerHeld, "Stop releases timer");
         Assert.False(native.TimerHeld);
@@ -176,32 +186,41 @@ public sealed class BoostLifecycleTests
     [Test]
     public void OptInAutoStandbyPurge_HonorsThresholdAnd30SecondCooldown()
     {
-        var native = new FakeNative { Memory = new MemoryStatus(16384, 5000, FreeMb: 2048, StandbyMb: 3000) };
-        using var boost = new GamingBoostService(native, NullLogSink.Instance)
+        var native = new FakeNative { Memory = new MemoryStatus(16384, 3000, FreeMb: 512, StandbyMb: 2500) };
+        var processes = CreateProcesses();
+        processes.Foreground = new ForegroundProcessInfo(90, "notepad", null, false, 100);
+        using var boost = new GamingBoostService(native, NullLogSink.Instance, processes)
         {
             EnableAutoStandbyPurge = true,
         };
         var now = DateTime.UtcNow;
         boost.Start();
 
-        // FreeMb >= 1024 → must NOT purge.
+        // Idle desktop (no active foreground game) -> must NOT purge even if FreeMb < 1024.
         boost.CheckOnce(now);
+        Assert.Equal(0, native.Purges, "never purge Standby when no game is active");
+        Assert.Equal(0, boost.PurgeCount);
+
+        // Switch to an active game, but with plenty of free RAM (>= 1024 MB) -> must NOT purge.
+        processes.Foreground = new ForegroundProcessInfo(10, "wwm", null, false, 2048);
+        native.Memory = new MemoryStatus(16384, 5000, FreeMb: 2048, StandbyMb: 3000);
+        boost.CheckOnce(now.AddSeconds(3));
         Assert.Equal(0, native.Purges);
         Assert.Equal(0, boost.PurgeCount);
 
-        // FreeMb < 1024 && StandbyMb >= 1024 → purges once.
+        // Active game + FreeMb < 1024 && StandbyMb >= 1024 -> purges once.
         native.Memory = new MemoryStatus(16384, 3000, FreeMb: 512, StandbyMb: 2500);
-        boost.CheckOnce(now.AddSeconds(3));
+        boost.CheckOnce(now.AddSeconds(6));
         Assert.Equal(1, native.Purges);
         Assert.Equal(1, boost.PurgeCount);
 
-        // Still inside 30s cooldown → skipped even if memory drops again.
+        // Still inside 30s cooldown -> skipped even if memory drops again.
         native.Memory = new MemoryStatus(16384, 3000, FreeMb: 400, StandbyMb: 2000);
         boost.CheckOnce(now.AddSeconds(20));
         Assert.Equal(1, native.Purges, "cooldown prevents rapid purges");
 
-        // Past 30s cooldown → purges again.
-        boost.CheckOnce(now.AddSeconds(35));
+        // Past 30s cooldown -> purges again.
+        boost.CheckOnce(now.AddSeconds(38));
         Assert.Equal(2, native.Purges);
         Assert.Equal(2, boost.PurgeCount);
     }

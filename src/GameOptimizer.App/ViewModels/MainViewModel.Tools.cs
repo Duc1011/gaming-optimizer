@@ -21,6 +21,8 @@ public sealed partial class MainViewModel
     private string? _afterburnerExe;
     private bool _isAfterburnerOn;
     private bool _afterburnerBusy;
+    private bool _isWindowVisible = true;
+    private bool _afterburnerRefreshInFlight;
     private string _afterburnerStatusText = "Đang tìm MSI Afterburner…";
     private string _powerDriftText = string.Empty;
     private string? _lastLoggedDrift;
@@ -64,12 +66,32 @@ public sealed partial class MainViewModel
         }
     }
 
+    /// <summary>Pauses periodic Afterburner process polling while hidden in tray; resumes and refreshes on show.</summary>
+    public void SetWindowVisible(bool visible)
+    {
+        _isWindowVisible = visible;
+        if (_afterburnerTimer is null)
+        {
+            return;
+        }
+
+        if (visible)
+        {
+            _afterburnerTimer.Start();
+            _ = RefreshAfterburnerStateAsync();
+        }
+        else
+        {
+            _afterburnerTimer.Stop();
+        }
+    }
+
     private async Task InitializeAfterburnerAsync()
     {
         var custom = _state.AfterburnerPath;
         _afterburnerExe = await Task.Run(() => SafeLocate(custom));
         NotifyAfterburner();
-        RefreshAfterburnerState();
+        await RefreshAfterburnerStateAsync();
         if (_afterburnerExe is not null)
         {
             _app.Log.Info($"Đã tìm thấy MSI Afterburner: {_afterburnerExe}");
@@ -78,7 +100,10 @@ public sealed partial class MainViewModel
         _afterburnerTimer ??= new DispatcherTimer(DispatcherPriority.Background) { Interval = AfterburnerPollInterval };
         _afterburnerTimer.Tick -= OnAfterburnerTimer;
         _afterburnerTimer.Tick += OnAfterburnerTimer;
-        _afterburnerTimer.Start();
+        if (_isWindowVisible)
+        {
+            _afterburnerTimer.Start();
+        }
     }
 
     private string? SafeLocate(string? custom)
@@ -94,43 +119,62 @@ public sealed partial class MainViewModel
         }
     }
 
-    private void OnAfterburnerTimer(object? sender, EventArgs e) => RefreshAfterburnerState();
-
-    /// <summary>The user may open / close Afterburner by hand: keep the switch in sync without acting on it.</summary>
-    private void RefreshAfterburnerState()
+    private void OnAfterburnerTimer(object? sender, EventArgs e)
     {
-        if (_afterburnerBusy)
+        if (_isWindowVisible)
+        {
+            _ = RefreshAfterburnerStateAsync();
+        }
+    }
+
+    /// <summary>The user may open / close Afterburner by hand: keep the switch in sync without blocking the UI thread.</summary>
+    private async Task RefreshAfterburnerStateAsync()
+    {
+        if (_afterburnerBusy || _afterburnerRefreshInFlight)
         {
             return;
         }
 
-        bool running;
-        bool overlay;
+        _afterburnerRefreshInFlight = true;
         try
         {
-            running = _app.Afterburner.IsAfterburnerRunning;
-            overlay = _app.Afterburner.IsOverlayRunning;
-        }
-        catch
-        {
-            return;
-        }
+            var (ok, running, overlay) = await Task.Run(() =>
+            {
+                try
+                {
+                    return (true, _app.Afterburner.IsAfterburnerRunning, _app.Afterburner.IsOverlayRunning);
+                }
+                catch
+                {
+                    return (false, false, false);
+                }
+            });
 
-        if (_isAfterburnerOn != running)
-        {
-            _isAfterburnerOn = running;
-            OnPropertyChanged(nameof(IsAfterburnerOn));
-        }
+            if (!ok || _afterburnerBusy)
+            {
+                return;
+            }
 
-        AfterburnerStatusText = _afterburnerExe is null
-            ? "Chưa tìm thấy MSI Afterburner — bấm \"Chọn file…\" để chỉ đường dẫn MSIAfterburner.exe."
-            : running
-                ? overlay
-                    ? "Đang chạy · RTSS đang hiển thị FPS/nhiệt độ trong game."
-                    : "Đang chạy · chưa thấy RTSS — bật On-Screen Display trong Afterburner để hiện FPS trong game."
-                : overlay
-                    ? "Afterburner đã tắt nhưng RTSS vẫn chạy — gạt TẮT một lần nữa để đóng cả RTSS."
-                    : "Đang tắt · không có overlay trong game.";
+            if (_isAfterburnerOn != running)
+            {
+                _isAfterburnerOn = running;
+                OnPropertyChanged(nameof(IsAfterburnerOn));
+            }
+
+            AfterburnerStatusText = _afterburnerExe is null
+                ? "Chưa tìm thấy MSI Afterburner — bấm \"Chọn file…\" để chỉ đường dẫn MSIAfterburner.exe."
+                : running
+                    ? overlay
+                        ? "Đang chạy · RTSS đang hiển thị FPS/nhiệt độ trong game."
+                        : "Đang chạy · chưa thấy RTSS — bật On-Screen Display trong Afterburner để hiện FPS trong game."
+                    : overlay
+                        ? "Afterburner đã tắt nhưng RTSS vẫn chạy — gạt TẮT một lần nữa để đóng cả RTSS."
+                        : "Đang tắt · không có overlay trong game.";
+        }
+        finally
+        {
+            _afterburnerRefreshInFlight = false;
+        }
     }
 
     private async Task ToggleAfterburnerAsync(bool turnOn)
@@ -172,11 +216,15 @@ public sealed partial class MainViewModel
                 }
             }
         }
+        catch (Exception ex)
+        {
+            _app.Log.Warn("Lỗi điều khiển MSI Afterburner: " + ex.Message);
+        }
         finally
         {
             _afterburnerBusy = false;
             NotifyAfterburner();
-            RefreshAfterburnerState();
+            await RefreshAfterburnerStateAsync();
         }
     }
 
@@ -207,7 +255,7 @@ public sealed partial class MainViewModel
         SaveState();
         _app.Log.Info($"Đã lưu đường dẫn MSI Afterburner: {path}");
         NotifyAfterburner();
-        RefreshAfterburnerState();
+        _ = RefreshAfterburnerStateAsync();
     }
 
     private void NotifyAfterburner()
@@ -238,6 +286,8 @@ public sealed partial class MainViewModel
     private async Task RunCpuLoadTestAsync()
     {
         _cpuLoadTestRunning = true;
+        IsBusy = true;
+        BusyText = "Đang đo xung CPU khi tải (2 giây)…";
         CommandManager.InvalidateRequerySuggested();
         CpuLoadTestText = "Đang cho CPU chạy hết công suất 2 giây để đo xung…";
         try
@@ -256,6 +306,8 @@ public sealed partial class MainViewModel
         finally
         {
             _cpuLoadTestRunning = false;
+            IsBusy = false;
+            BusyText = string.Empty;
             CommandManager.InvalidateRequerySuggested();
         }
     }

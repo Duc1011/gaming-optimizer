@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using GameOptimizer.Core.Constants;
 using GameOptimizer.Core.Contracts;
 using GameOptimizer.Core.Engine;
@@ -1319,12 +1320,24 @@ public sealed class NvidiaPerGameReBarTweak : TweakBase
 {
     public const string TweakId = "gpu.nvdrs.rbar";
 
-    private static readonly (uint SettingId, uint Desired, string Label)[] ReBarSettings =
+    private static readonly (uint SettingId, uint Desired, string Tag, string Label)[] ReBarSettings =
     {
-        (NvApiConstants.ReBarEnableId, 1u, "rBAR - Feature"),
-        (NvApiConstants.ReBarOptionsId, 1u, "rBAR - Options"),
-        (NvApiConstants.ReBarSizeLimitId, NvApiConstants.ReBarSizeLimit1Gb, "rBAR - Size Limit"),
+        (NvApiConstants.ReBarEnableId, 1u, "Enable", "rBAR - Feature"),
+        (NvApiConstants.ReBarOptionsId, 1u, "Options", "rBAR - Options"),
+        (NvApiConstants.ReBarSizeLimitId, NvApiConstants.ReBarSizeLimit1Gb, "Size", "rBAR - Size Limit"),
     };
+
+    private sealed record ReBarSnapshotEntry(string Profile, string Apps, uint? Local);
+
+    private static uint? SettingIdFromTag(string tag) => tag switch
+    {
+        "Enable" => NvApiConstants.ReBarEnableId,
+        "Options" => NvApiConstants.ReBarOptionsId,
+        "Size" => NvApiConstants.ReBarSizeLimitId,
+        _ => null,
+    };
+
+    private static string NormalizeExeKey(string path) => path.Trim().Trim('"');
 
     public NvidiaPerGameReBarTweak()
         : base(TweakId, TweakCategory.Gpu, RiskLevel.Moderate, PresetLevel.CustomOnly, requiresReboot: false)
@@ -1339,7 +1352,7 @@ public sealed class NvidiaPerGameReBarTweak : TweakBase
     private static IReadOnlyList<string> ResolveExePaths(TweakContext context) =>
         context.Options.GameExecutablePaths
             .Where(p => !string.IsNullOrWhiteSpace(p))
-            .Select(p => p.Trim().Trim('"'))
+            .Select(NormalizeExeKey)
             .Where(p => p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -1395,10 +1408,9 @@ public sealed class NvidiaPerGameReBarTweak : TweakBase
             return snapshot;
         }
 
-        var idx = 0;
         foreach (var exe in ResolveExePaths(context))
         {
-            foreach (var (settingId, _, _) in ReBarSettings)
+            foreach (var (settingId, _, tag, _) in ReBarSettings)
             {
                 var current = nv.ReadGameProfileDword(exe, settingId);
                 if (current is null)
@@ -1406,20 +1418,11 @@ public sealed class NvidiaPerGameReBarTweak : TweakBase
                     continue;
                 }
 
-                snapshot.Data[$"E{idx}.Exe"] = exe;
-                snapshot.Data[$"E{idx}.Id"] = settingId.ToString(CultureInfo.InvariantCulture);
-                snapshot.Data[$"E{idx}.Profile"] = current.ProfileName;
-                snapshot.Data[$"E{idx}.Apps"] = current.Applications;
-                if (current.LocalOverride is not null)
-                {
-                    snapshot.Data[$"E{idx}.Local"] = current.LocalOverride.Value.ToString(CultureInfo.InvariantCulture);
-                }
-
-                idx++;
+                var entry = new ReBarSnapshotEntry(current.ProfileName, current.Applications, current.LocalOverride);
+                snapshot.Data[$"Game:{exe}|{tag}"] = JsonSerializer.Serialize(entry);
             }
         }
 
-        snapshot.Data["Count"] = idx.ToString(CultureInfo.InvariantCulture);
         return snapshot;
     }
 
@@ -1444,7 +1447,7 @@ public sealed class NvidiaPerGameReBarTweak : TweakBase
         foreach (var exe in exes)
         {
             var gameName = Path.GetFileName(exe);
-            foreach (var (settingId, desired, label) in ReBarSettings)
+            foreach (var (settingId, desired, _, label) in ReBarSettings)
             {
                 var current = nv.ReadGameProfileDword(exe, settingId);
                 if (current is null)
@@ -1494,9 +1497,69 @@ public sealed class NvidiaPerGameReBarTweak : TweakBase
 
     public override TweakResult Revert(TweakContext context, TweakSnapshot snapshot)
     {
-        if (!snapshot.Data.TryGetValue("Count", out var countText)
-            || !int.TryParse(countText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var count)
-            || count == 0)
+        var entries = new List<(string Exe, uint SettingId, string Profile, string Apps, uint? Local)>();
+
+        foreach (var (key, raw) in snapshot.Data)
+        {
+            if (!key.StartsWith("Game:", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var pipe = key.LastIndexOf('|');
+            if (pipe <= 5)
+            {
+                continue;
+            }
+
+            var exe = key[5..pipe];
+            var settingId = SettingIdFromTag(key[(pipe + 1)..]);
+            if (settingId is null)
+            {
+                continue;
+            }
+
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<ReBarSnapshotEntry>(raw);
+                if (parsed is not null)
+                {
+                    entries.Add((exe, settingId.Value, parsed.Profile, parsed.Apps, parsed.Local));
+                }
+            }
+            catch
+            {
+                // Ignore malformed entry.
+            }
+        }
+
+        // Backward-compatible support for legacy Count + E0..En snapshots.
+        if (entries.Count == 0
+            && snapshot.Data.TryGetValue("Count", out var countText)
+            && int.TryParse(countText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var count)
+            && count > 0)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                if (!snapshot.Data.TryGetValue($"E{i}.Exe", out var exe)
+                    || !snapshot.Data.TryGetValue($"E{i}.Id", out var idText)
+                    || !uint.TryParse(idText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var settingId)
+                    || !snapshot.Data.TryGetValue($"E{i}.Profile", out var profileName)
+                    || !snapshot.Data.TryGetValue($"E{i}.Apps", out var apps))
+                {
+                    continue;
+                }
+
+                uint? origLocal = snapshot.Data.TryGetValue($"E{i}.Local", out var localText)
+                    && uint.TryParse(localText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+                    ? parsed
+                    : null;
+
+                entries.Add((exe, settingId, profileName, apps, origLocal));
+            }
+        }
+
+        if (entries.Count == 0)
         {
             return Reverted("Không có thiết lập Resizable BAR nào để khôi phục.");
         }
@@ -1508,22 +1571,8 @@ public sealed class NvidiaPerGameReBarTweak : TweakBase
         }
 
         var ok = true;
-        for (var i = 0; i < count; i++)
+        foreach (var (exe, settingId, profileName, apps, origLocal) in entries)
         {
-            if (!snapshot.Data.TryGetValue($"E{i}.Exe", out var exe)
-                || !snapshot.Data.TryGetValue($"E{i}.Id", out var idText)
-                || !uint.TryParse(idText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var settingId)
-                || !snapshot.Data.TryGetValue($"E{i}.Profile", out var profileName)
-                || !snapshot.Data.TryGetValue($"E{i}.Apps", out var apps))
-            {
-                continue;
-            }
-
-            uint? origLocal = snapshot.Data.TryGetValue($"E{i}.Local", out var localText)
-                && uint.TryParse(localText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
-                ? parsed
-                : null;
-
             var current = nv.ReadGameProfileDword(exe, settingId);
             if (current is null || current.ProfileName != profileName || current.Applications != apps)
             {

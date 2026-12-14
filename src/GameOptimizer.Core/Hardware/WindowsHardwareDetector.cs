@@ -44,7 +44,7 @@ public sealed class WindowsHardwareDetector : IHardwareDetector
         var cpu = Safe(DetectCpu, new CpuInfo("Không xác định", CpuVendor.Unknown, 0, Environment.ProcessorCount, false, false, false), "CPU");
         var gpus = Safe(DetectGpus, Array.Empty<GpuInfo>(), "GPU");
         var ram = Safe(() => _native.GetMemoryStatus().TotalMb, 0L, "RAM");
-        var (ramDimms, ramConfiguredMhz, ramMaxMhz) = Safe(DetectRamInfo, (0, 0, 0), "RAM XMP/Channel");
+        var (ramDimms, ramConfiguredMhz, ramMaxMhz, ramFormFactor, isSolderedLpddr) = Safe(DetectRamInfo, (0, 0, 0, 0, false), "RAM XMP/Channel");
         var (currentHz, maxHz) = Safe(DetectDisplayRefreshRate, (0, 0), "tần số quét màn hình");
         var disks = Safe(DetectDisks, Array.Empty<DiskInfo>(), "ổ đĩa");
         var (form, power) = Safe(DetectPower, (FormFactor.Desktop, PowerSource.Ac), "nguồn điện");
@@ -62,6 +62,8 @@ public sealed class WindowsHardwareDetector : IHardwareDetector
             RamDimmCount = ramDimms,
             RamConfiguredMhz = ramConfiguredMhz,
             RamMaxSpeedMhz = ramMaxMhz,
+            RamFormFactor = ramFormFactor,
+            IsRamSolderedLpddr = isSolderedLpddr,
             CurrentRefreshHz = currentHz,
             MaxSupportedRefreshHz = maxHz,
             Disks = disks,
@@ -316,16 +318,27 @@ public sealed class WindowsHardwareDetector : IHardwareDetector
         return (vbs, hvci);
     }
 
-    private (int Dimms, int ConfiguredMhz, int MaxSpeedMhz) DetectRamInfo()
+    private (int Dimms, int ConfiguredMhz, int MaxSpeedMhz, int FormFactor, bool IsSolderedLpddr) DetectRamInfo()
     {
-        var rows = Cim.Query(CimV2, "Win32_PhysicalMemory", null, "ConfiguredClockSpeed", "Speed", "DeviceLocator", "BankLabel");
+        var rows = Cim.Query(
+            CimV2,
+            "Win32_PhysicalMemory",
+            null,
+            "ConfiguredClockSpeed",
+            "Speed",
+            "DeviceLocator",
+            "BankLabel",
+            "FormFactor",
+            "SMBIOSMemoryType");
         if (rows.Count == 0)
         {
-            return (0, 0, 0);
+            return (0, 0, 0, 0, false);
         }
 
         var configured = new List<int>();
         var rated = new List<int>();
+        var formFactor = 0;
+        var isSolderedLpddr = false;
         foreach (var row in rows)
         {
             var cfg = row.Int("ConfiguredClockSpeed");
@@ -339,11 +352,24 @@ public sealed class WindowsHardwareDetector : IHardwareDetector
             {
                 rated.Add(spd);
             }
+
+            var ff = row.Int("FormFactor");
+            if (formFactor == 0 && ff > 0)
+            {
+                formFactor = ff;
+            }
+
+            // SMBIOS Memory Type: 27=LPDDR, 28=LPDDR2, 29=LPDDR3, 30=LPDDR4, 35=LPDDR5 (multi-channel soldered packages).
+            var memType = row.Int("SMBIOSMemoryType");
+            if (memType is 27 or 28 or 29 or 30 or 35)
+            {
+                isSolderedLpddr = true;
+            }
         }
 
         var configuredMhz = configured.Count > 0 ? configured.Min() : (rated.Count > 0 ? rated.Min() : 0);
         var maxMhz = rated.Count > 0 ? rated.Max() : configuredMhz;
-        return (rows.Count, configuredMhz, maxMhz);
+        return (rows.Count, configuredMhz, maxMhz, formFactor, isSolderedLpddr);
     }
 
     private static (int CurrentHz, int MaxSupportedHz) DetectDisplayRefreshRate()

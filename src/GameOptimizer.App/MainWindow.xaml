@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="{StaticResource Str.AppTitle}"
-        Width="1360" Height="880" MinWidth="1160" MinHeight="740"
+        Width="1320" Height="820" MinWidth="1020" MinHeight="640"
         WindowStartupLocation="CenterScreen"
         Background="{StaticResource Brush.Background}"
         Foreground="{StaticResource Brush.Text}"
@@ -522,9 +522,9 @@
         <!-- ================= Main area ================= -->
         <Grid Grid.Row="4">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="345" />
+                <ColumnDefinition Width="320" />
                 <ColumnDefinition Width="12" />
-                <ColumnDefinition Width="385" />
+                <ColumnDefinition Width="350" />
                 <ColumnDefinition Width="12" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
@@ -618,8 +618,8 @@
                             <Grid Margin="0,0,0,5">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="102" />
-                                    <ColumnDefinition Width="102" />
+                                    <ColumnDefinition Width="94" />
+                                    <ColumnDefinition Width="94" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Text="{StaticResource Str.Metrics.Item}" Foreground="{StaticResource Brush.Muted}" FontSize="11" />
                                 <TextBlock Grid.Column="1" Text="{StaticResource Str.Metrics.Before}" Foreground="{StaticResource Brush.Muted}" FontSize="11" />
@@ -633,8 +633,8 @@
                                             <Grid>
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="102" />
-                                                    <ColumnDefinition Width="102" />
+                                                    <ColumnDefinition Width="94" />
+                                                    <ColumnDefinition Width="94" />
                                                 </Grid.ColumnDefinitions>
                                                 <TextBlock Text="{Binding Name}" Foreground="{StaticResource Brush.Muted}" FontSize="12"
                                                            TextTrimming="CharacterEllipsis" Margin="0,0,6,0" />
@@ -788,19 +788,20 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <TextBlock Text="{StaticResource Str.GamePref.Title}" FontWeight="SemiBold" FontSize="12.5" VerticalAlignment="Center" />
-                                    <Border Style="{StaticResource GamePrefBadge}" Margin="8,0,0,0">
+                                <WrapPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                    <TextBlock Text="{StaticResource Str.GamePref.Title}" FontWeight="SemiBold" FontSize="12.5"
+                                               VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,8,2" />
+                                    <Border Style="{StaticResource GamePrefBadge}" Margin="0,0,0,2">
                                         <TextBlock Text="{Binding GamePrefBadgeText}" Style="{StaticResource GamePrefBadgeText}" />
                                     </Border>
-                                </StackPanel>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                </WrapPanel>
+                                <WrapPanel Grid.Column="1" VerticalAlignment="Center">
                                     <Button Style="{StaticResource ChipButton}" Content="{StaticResource Str.GamePref.Add}"
-                                            Command="{Binding AddGameExeCommand}" Margin="0,0,6,0" />
+                                            Command="{Binding AddGameExeCommand}" Margin="0,0,6,2" />
                                     <Button Style="{StaticResource AccentChipButton}" Content="{StaticResource Str.GamePref.Apply}"
-                                            Command="{Binding ApplyGameGpuPrefCommand}" Margin="0"
+                                            Command="{Binding ApplyGameGpuPrefCommand}" Margin="0,0,0,2"
                                             Visibility="{Binding HasGameExecutables, Converter={StaticResource BoolToVis}}" />
-                                </StackPanel>
+                                </WrapPanel>
                             </Grid>
 
                             <TextBlock Text="{StaticResource Str.GamePref.Empty}" Style="{StaticResource MutedText}" FontSize="11" Margin="0,6,0,0"

@@ -549,4 +549,172 @@ public sealed class DeepFpsTweaksTests
         Assert.Contains(rows, r => r.Key == "ramhw" && r.BeforeText.Contains("Single-Channel", StringComparison.Ordinal), "ramhw row present");
         Assert.Contains(rows, r => r.Key == "display" && r.BeforeText.Contains("60 Hz", StringComparison.Ordinal), "display row present");
     }
+
+    // ------------------------------------------------------------------ 16. A-to-Z Audit Regression Tests
+
+    [Test]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void ScheduledTaskXml_ParsesEnabledFalseAndOmittedEnabledAsTrue()
+    {
+        const string xmlDisabled = """
+            <?xml version="1.0" encoding="UTF-16"?>
+            <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <Settings><Enabled>false</Enabled></Settings>
+            </Task>
+            """;
+        const string xmlEnabled = """
+            <?xml version="1.0" encoding="UTF-16"?>
+            <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <Settings><Enabled>true</Enabled></Settings>
+            </Task>
+            """;
+        const string xmlOmitted = """
+            <?xml version="1.0" encoding="UTF-16"?>
+            <Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy></Settings>
+            </Task>
+            """;
+
+        Assert.Equal<bool?>(false, GameOptimizer.Core.Platform.WindowsScheduledTaskService.ParseScheduledTaskEnabled(xmlDisabled));
+        Assert.Equal<bool?>(true, GameOptimizer.Core.Platform.WindowsScheduledTaskService.ParseScheduledTaskEnabled(xmlEnabled));
+        Assert.Equal<bool?>(true, GameOptimizer.Core.Platform.WindowsScheduledTaskService.ParseScheduledTaskEnabled(xmlOmitted));
+    }
+
+    [Test]
+    public void DynamicTick_RecognizesLocalizedBcdAffirmativeValues()
+    {
+        var tweak = new DynamicTickTweak();
+        using var env = new TestEnvironment();
+        var ctx = Ctx(env);
+
+        foreach (var localized in new[] { "Yes", "Có", "Ja", "Oui", "true", "1" })
+        {
+            env.SystemCommands.BcdValues[DynamicTickTweak.BcdKey] = localized;
+            Assert.True(tweak.GetCurrentState(ctx).IsOptimal, $"BCD affirmative '{localized}' should be recognized as optimal");
+            Assert.True(tweak.Verify(ctx), $"Verify should pass for localized '{localized}'");
+        }
+
+        env.SystemCommands.BcdValues[DynamicTickTweak.BcdKey] = "No";
+        Assert.False(tweak.GetCurrentState(ctx).IsOptimal, "'No' must not be considered disabled");
+    }
+
+    [Test]
+    public void MultiRunMergeSnapshot_DefenderExclusions_ReBar_AndNvmePower_RestoreCleanly()
+    {
+        using var env = new TestEnvironment();
+        var gameA = @"C:\Games\GameA\GameA.exe";
+        var gameB = @"C:\Games\GameB\GameB.exe";
+        env.Options.GameExecutablePaths.Clear();
+        env.Options.GameExecutablePaths.Add(gameA);
+
+        // Pre-existing user Defender exclusion that must survive Restore.
+        env.SystemCommands.DefenderExclusions.Add(@"D:\KeepMyDevDir");
+
+        // Seed NVIDIA ReBAR profiles for both games.
+        foreach (var (exe, name) in new[] { (gameA, "GameA"), (gameB, "GameB") })
+        {
+            env.NvApi.SeedGameSetting(exe, NvApiConstants.ReBarEnableId, name, Path.GetFileName(exe), inheritedValue: 0u, localOverride: null);
+            env.NvApi.SeedGameSetting(exe, NvApiConstants.ReBarOptionsId, name, Path.GetFileName(exe), inheritedValue: 0u, localOverride: null);
+            env.NvApi.SeedGameSetting(exe, NvApiConstants.ReBarSizeLimitId, name, Path.GetFileName(exe), inheritedValue: 0u, localOverride: null);
+        }
+
+        // Seed distinct NVMe AC values across two power plans.
+        env.Power.Active = PowerGuids.Balanced;
+        env.Power.AcValues[(PowerGuids.Balanced, PowerGuids.SubDisk, PowerGuids.NvmeNoppme)] = 1;
+        env.Power.AcValues[(PowerGuids.Balanced, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout)] = 200;
+        env.Power.AcValues[(PowerGuids.HighPerformance, PowerGuids.SubDisk, PowerGuids.NvmeNoppme)] = 1;
+        env.Power.AcValues[(PowerGuids.HighPerformance, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout)] = 500;
+
+        var powerBefore = env.Power.Dump();
+        var cmdBefore = env.SystemCommands.Dump();
+
+        var ids = new[] { DefenderGameExclusionTweak.TweakId, NvidiaPerGameReBarTweak.TweakId, NvmePowerTweak.TweakId };
+
+        // Run 1: GameA + Balanced plan.
+        var run1 = env.Run(UserPreset.Custom, dryRun: false, custom: ids);
+        Assert.Equal(0, run1.Count(TweakOutcome.Failed), "run 1 clean");
+        Assert.True(env.SystemCommands.DefenderExclusions.Contains(@"C:\Games\GameA"));
+        Assert.Equal(1u, env.NvApi.ReadGameProfileDword(gameA, NvApiConstants.ReBarEnableId)?.Value);
+        Assert.Equal(0u, env.Power.ReadAcValueIndex(PowerGuids.Balanced, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout));
+
+        // Run 2: User adds GameB and switches active power plan to HighPerformance.
+        env.Options.GameExecutablePaths.Add(gameB);
+        env.Power.Active = PowerGuids.HighPerformance;
+        var run2 = env.Run(UserPreset.Custom, dryRun: false, custom: ids);
+        Assert.Equal(0, run2.Count(TweakOutcome.Failed), "run 2 clean");
+        Assert.True(env.SystemCommands.DefenderExclusions.Contains(@"C:\Games\GameB"));
+        Assert.Equal(1u, env.NvApi.ReadGameProfileDword(gameB, NvApiConstants.ReBarEnableId)?.Value);
+        Assert.Equal(0u, env.Power.ReadAcValueIndex(PowerGuids.HighPerformance, PowerGuids.SubDisk, PowerGuids.NvmeIdleTimeout));
+
+        // Full Restore must revert BOTH runs (GameA + GameB exclusions & ReBAR, Balanced + HighPerformance NVMe) with zero orphans!
+        env.Power.Active = PowerGuids.Balanced;
+        var restore = env.Orchestrator.Restore(env.Profile, options: env.Options);
+        Assert.Equal(0, restore.Count(TweakOutcome.Failed), "restore clean");
+        Assert.Equal(cmdBefore, env.SystemCommands.Dump(), "both GameA and GameB Defender exclusions removed; user exclusion kept");
+        Assert.Equal<uint?>(null, env.NvApi.ReadGameProfileDword(gameA, NvApiConstants.ReBarEnableId)?.LocalOverride);
+        Assert.Equal<uint?>(null, env.NvApi.ReadGameProfileDword(gameB, NvApiConstants.ReBarEnableId)?.LocalOverride);
+        Assert.Equal(powerBefore, env.Power.Dump(), "both Balanced and HighPerformance NVMe values restored");
+    }
+
+    [Test]
+    public void VbsToggle_BcdFailure_FailsFastWithoutMutatingRegistry()
+    {
+        var tweak = new VbsToggleTweak();
+        using var env = new TestEnvironment();
+        env.Registry.Seed(RegHive.LocalMachine, RegistryPaths.DeviceGuard, RegistryPaths.DeviceGuardVbsValue, RegValue.DWord(1));
+        env.Registry.Seed(RegHive.LocalMachine, RegistryPaths.HvciScenario, RegistryPaths.HvciEnabledValue, RegValue.DWord(1));
+        env.SystemCommands.FailWrites = true;
+
+        var regBefore = env.Registry.Dump();
+        var res = tweak.Apply(Ctx(env), dryRun: false);
+        Assert.Equal(TweakOutcome.Failed, res.Outcome);
+        Assert.Equal(0, env.Registry.WriteCount, "registry must not be mutated when BCDEdit fails");
+        Assert.Equal(regBefore, env.Registry.Dump());
+    }
+
+    [Test]
+    public void SingleChannelAndPcieIdle_AvoidFalsePositives()
+    {
+        var solderedLpddr = Profiles.RyzenLaptop(onBattery: false) with
+        {
+            RamDimmCount = 1,
+            RamFormFactor = 0,
+            IsRamSolderedLpddr = true,
+        };
+        Assert.False(solderedLpddr.IsLikelySingleChannel, "soldered LPDDR must not trigger Single-Channel warning");
+
+        var chipRowNonDimm = Profiles.RyzenLaptop(onBattery: false) with
+        {
+            RamDimmCount = 1,
+            RamFormFactor = 6,
+            IsRamSolderedLpddr = false,
+        };
+        Assert.False(chipRowNonDimm.IsLikelySingleChannel, "non-DIMM/SODIMM form factor must not false-positive");
+
+        var singleSodimm = Profiles.RyzenLaptop(onBattery: false) with
+        {
+            RamDimmCount = 1,
+            RamFormFactor = 12,
+            IsRamSolderedLpddr = false,
+        };
+        Assert.True(singleSodimm.IsLikelySingleChannel, "1-stick SODIMM should flag Single-Channel");
+
+        var singleDimm = Profiles.Desktop() with
+        {
+            RamDimmCount = 1,
+            RamFormFactor = 8,
+            IsRamSolderedLpddr = false,
+        };
+        Assert.True(singleDimm.IsLikelySingleChannel, "1-stick DIMM should flag Single-Channel");
+
+        // Deep idle lane drop (utilPct = 2 < 15) -> must NOT flag PCIe link mismatch.
+        var idleDrop = TelemetryFormat.ParseNvidiaSmi("41, 210, 8.5, 0x0000000000000001, 1, 4, 8, 16, 2, 512, 8192");
+        Assert.True(idleDrop is not null);
+        Assert.False(idleDrop!.PcieLinkMismatch, "deep idle Optimus lane drop must not flag PCIe mismatch");
+
+        // Under load (utilPct = 45 >= 15) with reduced lane width (x8 vs x16) -> MUST flag PCIe mismatch.
+        var loadDrop = TelemetryFormat.ParseNvidiaSmi("68, 1950, 145.0, 0x0000000000000000, 4, 4, 8, 16, 45, 4096, 8192");
+        Assert.True(loadDrop is not null);
+        Assert.True(loadDrop!.PcieLinkMismatch, "reduced lane width under load must flag PCIe mismatch");
+    }
 }

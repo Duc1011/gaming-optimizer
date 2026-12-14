@@ -25,11 +25,11 @@
     <sys:String x:Key="Str.Preset.Cool">Siêu mát</sys:String>
     <sys:String x:Key="Str.Preset.CoolTip">Siêu mát = Cân bằng + tắt Turbo Boost CPU khi cắm sạc (laptop): máy mát và êm nhất, game nặng CPU có thể giảm FPS. Tự gỡ các mục chỉ dành cho Esports — không cần khởi động lại.</sys:String>
     <sys:String x:Key="Str.Preset.Balanced">Cân bằng</sys:String>
-    <sys:String x:Key="Str.Preset.BalancedTip">Cân bằng tinh chỉnh Windows, gồm GameDVR, hiệu ứng giao diện và MMCSS. Khi chuyển từ Siêu mát, app trả chế độ Turbo Boost về giá trị gốc.</sys:String>
+    <sys:String x:Key="Str.Preset.BalancedTip">Cân bằng tinh chỉnh Windows an toàn, gồm GameDVR, Tối ưu Game Cửa sổ, hiệu ứng giao diện, MMCSS và tắt tác vụ Telemetry định kỳ. Khi chuyển từ Siêu mát, app trả chế độ Turbo Boost về giá trị gốc.</sys:String>
     <sys:String x:Key="Str.Preset.Competitive">Esports</sys:String>
-    <sys:String x:Key="Str.Preset.CompetitiveTip">Esports thêm các mục hiệu năng theo phần cứng, gồm power plan, PCIe ASPM và AMD ULPS. Hồ sơ theo game được quản lý trong NVIDIA App.</sys:String>
+    <sys:String x:Key="Str.Preset.CompetitiveTip">Esports thêm các mục hiệu năng theo phần cứng: Power Plan, Core Parking (desktop), PCIe ASPM, tắt ngủ sâu NVMe (NOPPME), AMD ULPS &amp; AMD Large Page. Hồ sơ theo game được quản lý trong NVIDIA App hoặc Tùy chỉnh.</sys:String>
     <sys:String x:Key="Str.Preset.Custom">Tùy chỉnh</sys:String>
-    <sys:String x:Key="Str.Preset.CustomTip">Tùy chỉnh: chọn từng mục để áp dụng. Với HAGS, chọn một trạng thái rồi đo lại game sau khi khởi động lại.</sys:String>
+    <sys:String x:Key="Str.Preset.CustomTip">Tùy chỉnh: chọn từng mục chi tiết, gồm NVAPI DRS, ngoại lệ Defender, dịch vụ nền, nén RAM/Large Pages, HAGS, MPO, mạng và các mục Chuyên sâu (VBS/HVCI, CPU Mitigations, Dynamic Tick, IRQ Affinity).</sys:String>
     <sys:String x:Key="Str.Button.OptimizeBottom">1 CHẠM</sys:String>
     <sys:String x:Key="Str.Button.DryRun">Xem trước (Dry-Run)</sys:String>
     <sys:String x:Key="Str.Button.RestoreBig">↺  Khôi phục mặc định (hoàn tác 1 chạm)</sys:String>

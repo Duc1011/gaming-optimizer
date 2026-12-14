@@ -58,6 +58,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     // Persistent state (state.json) + preset progress / reboot tracking
     private readonly AppState _state;
     private readonly Dictionary<string, bool> _currentStates = new(StringComparer.Ordinal);
+    private IReadOnlyCollection<string> _cachedBackedUpIds = Array.Empty<string>();
     private DiagnosticSnapshot? _afterSnapshot;
     private PresetProgress _presetProgress = PresetProgress.Empty;
     private bool _statesLoaded;
@@ -107,6 +108,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             IsBoostOn = _app.Boost.IsActive;
             _suppressBoostSetter = false;
             RefreshBoostStatus();
+            if (_statesLoaded)
+            {
+                RefreshBoostMetricsInTable();
+            }
         });
 
         Hardware = new ObservableCollection<HardwareChip>
@@ -128,6 +133,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     if (item.IsSelected)
                     {
                         _customSelection.Add(item.Id);
+
+                        // Mutual exclusion: enabling one HAGS direction automatically unchecks the opposite one.
+                        if (item.Id is HagsTweak.TweakId or HagsOffTweak.TweakId)
+                        {
+                            var oppositeId = item.Id == HagsTweak.TweakId ? HagsOffTweak.TweakId : HagsTweak.TweakId;
+                            var opposite = Tweaks.FirstOrDefault(t => t.Id == oppositeId);
+                            if (opposite is { IsSelected: true })
+                            {
+                                _applyingPlanToItems = true;
+                                try
+                                {
+                                    opposite.IsSelected = false;
+                                    _customSelection.Remove(oppositeId);
+                                }
+                                finally
+                                {
+                                    _applyingPlanToItems = false;
+                                }
+                            }
+                        }
                     }
                     else
                     {
@@ -320,23 +345,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
 
             RefreshBoostStatus();
-
-            // Re-measure so the "Timer Resolution" row immediately reads "0.5 ms (Gaming Boost ĐANG BẬT)"
-            // or "… (chưa bật Gaming Boost)" instead of a stale value.
-            _dispatcher.InvokeAsync(async () =>
-            {
-                try
-                {
-                    if (!IsBusy && _profile is not null)
-                    {
-                        await CaptureAfterAsync(includeNetworkPing: false);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _app.Log.Warn($"Không đo lại được chỉ số sau khi đổi Gaming Boost: {ex.Message}");
-                }
-            });
+            RefreshBoostMetricsInTable();
         }
     }
 
@@ -396,6 +405,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 _state.EnableTimerResolution = value;
                 SaveState();
                 RefreshBoostStatus();
+                if (IsBoostOn)
+                {
+                    RefreshBoostMetricsInTable();
+                }
             }
         }
     }
@@ -804,8 +817,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         var boot = RebootTracker.CurrentBootTimeUtc();
-        if (_state.SchemaVersion < AppState.CurrentSchemaVersion && TryGetBackedUpTweakIds() is { } backedUpTweakIds
-            && AppStateRecorder.HealPresetSwitchRebootFlags(_state, backedUpTweakIds, boot))
+        var loadedBackupIds = await RefreshBackedUpTweakIdsCacheAsync();
+        if (_state.SchemaVersion < AppState.CurrentSchemaVersion && loadedBackupIds is not null
+            && AppStateRecorder.HealPresetSwitchRebootFlags(_state, loadedBackupIds, boot))
         {
             _app.Log.Info("Hạ chế độ (Esports → Cân bằng / Siêu mát) không cần khởi động lại: mục đã gỡ sẽ tự hết hiệu lực ở lần khởi động lại máy tới.");
         }
@@ -938,6 +952,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             CreateRestorePoint = false;
             HasBackup = _app.Orchestrator.Backup.HasBackup;
+            await RefreshBackedUpTweakIdsCacheAsync();
             AppStateRecorder.RecordApply(_state, report, preset, _customSelection, _options, DateTime.UtcNow);
             RecordPowerFingerprint(
                 selected.Select(p => p.Tweak.Id),
@@ -996,6 +1011,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             });
             var report = await _app.Orchestrator.RestoreAsync(profile, progress, _options);
             HasBackup = _app.Orchestrator.Backup.HasBackup;
+            await RefreshBackedUpTweakIdsCacheAsync();
             AppStateRecorder.RecordRestore(_state, report, HasBackup, _app.Catalog, _options, DateTime.UtcNow);
             RecordPowerFingerprint(Array.Empty<string>(), report.Results.Where(r => r.Outcome == TweakOutcome.Reverted).Select(r => r.TweakId));
             ApplyRebootStatus(RebootTracker.Evaluate(_state, RebootTracker.CurrentBootTimeUtc(), out _));
@@ -1033,6 +1049,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             NoteWiFiFixSession(new[] { tweakId }, restoring: false);
             var report = await _app.Orchestrator.ApplySingleAsync(tweakId, profile, _preset, _options);
             HasBackup = _app.Orchestrator.Backup.HasBackup;
+            await RefreshBackedUpTweakIdsCacheAsync();
             RecordPowerFingerprint(
                 report.Results.Where(r => r.Outcome == TweakOutcome.Applied).Select(r => r.TweakId),
                 report.Results.Where(r => r.Outcome == TweakOutcome.Reverted).Select(r => r.TweakId));
@@ -1174,9 +1191,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         PresetDescription = preset switch
         {
             UserPreset.Cool => "Siêu mát = Cân bằng + tắt Turbo Boost CPU khi cắm sạc (laptop): máy mát & êm nhất, game nặng CPU có thể giảm FPS. Tự gỡ các mục chỉ dành cho Esports nếu đang bật — không cần khởi động lại.",
-            UserPreset.Balanced => "Cân bằng: tinh chỉnh Windows, gồm GameDVR, hiệu ứng giao diện và MMCSS. Khi chuyển từ Siêu mát, app trả chế độ Turbo Boost về giá trị gốc.",
-            UserPreset.Competitive => "Esports thêm các mục hiệu năng theo phần cứng, gồm power plan, PCIe ASPM và AMD ULPS. Hồ sơ theo game được quản lý trong NVIDIA App.",
-            _ => "Tùy chỉnh (Custom): chọn từng mục, bao gồm HAGS, MPO và các thiết lập mạng.",
+            UserPreset.Balanced => "Cân bằng: tinh chỉnh Windows an toàn (GameDVR, Tối ưu Game Cửa sổ, hiệu ứng giao diện, MMCSS, tắt tác vụ Telemetry định kỳ). Khi chuyển từ Siêu mát, app trả Turbo Boost về giá trị gốc.",
+            UserPreset.Competitive => "Esports thêm các mục hiệu năng theo phần cứng: Power Plan, Core Parking (desktop), PCIe ASPM, tắt ngủ sâu NVMe (NOPPME), AMD ULPS & AMD Large Page. Hồ sơ theo game quản lý trong NVIDIA App hoặc Tùy chỉnh.",
+            _ => "Tùy chỉnh (Custom): bật/tắt chi tiết từng mục, gồm NVAPI DRS, ngoại lệ Defender, dịch vụ nền, nén RAM/Large Pages, HAGS, MPO, mạng và các mục Chuyên sâu (VBS/HVCI, CPU Mitigations, Dynamic Tick, IRQ Affinity).",
         };
 
         ApplyPlanToItems();
@@ -1187,7 +1204,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private IReadOnlyList<string> PendingUndoIds() =>
         _profile is null ? Array.Empty<string>() : PresetRules.PendingUndo(_app.Catalog, _profile, _preset, BackedUpTweakIds());
 
-    private IReadOnlyCollection<string> BackedUpTweakIds() => TryGetBackedUpTweakIds() ?? Array.Empty<string>();
+    private IReadOnlyCollection<string> BackedUpTweakIds() => _cachedBackedUpIds;
+
+    private async Task<IReadOnlyCollection<string>?> RefreshBackedUpTweakIdsCacheAsync()
+    {
+        var loaded = await Task.Run(TryGetBackedUpTweakIds);
+        if (loaded is not null)
+        {
+            _cachedBackedUpIds = loaded;
+        }
+
+        return loaded;
+    }
 
     private IReadOnlyCollection<string>? TryGetBackedUpTweakIds()
     {
@@ -1376,7 +1404,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _latestSnapshot = after;
             _afterSnapshot = after;
             _baselineSnapshot ??= after;
-            UpdateMetricsTable(_baselineSnapshot, after);
             UpdateFpsHealthBanner(after);
             RefreshBoostStatus();
             await RefreshStatesAsync();
@@ -1487,11 +1514,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             ? "Đang chờ game ở cửa sổ trước…"
             : $"{(boost.BoostedGameName is null ? "Đang theo dõi" : "Đã tối ưu game")}: {game} · Hạ ưu tiên nền: {boost.ThrottledHogCount}";
 
+        var timerStatus = boost.IsTimerHeld
+            ? "Timer 0.5 ms: Đang giữ"
+            : EnableTimerResolution
+                ? (_profile?.OnBattery == true ? "Timer 0.5 ms: Tạm nghỉ (đang dùng pin)" : "Timer 0.5 ms: Đang bật (0.5 ms)")
+                : "Timer: Mặc định";
+
         var parts = new List<string>
         {
-            boost.IsTimerHeld
-                ? "Timer 0.5 ms: Đang giữ"
-                : EnableTimerResolution ? "Timer 0.5 ms: Chờ cắm sạc" : "Timer: Mặc định",
+            timerStatus,
             boost.IsGameCpuSetPinned
                 ? "CPU Sets: Đang ghim"
                 : EnableCpuSetPinning ? "CPU Sets: Sẵn sàng" : "CPU Sets: Tắt",
@@ -1509,6 +1540,46 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         BoostRuntimeDetailsText = string.Join(" · ", parts);
+    }
+
+    /// <summary>
+    /// Lightweight update of the Before/After Timer Resolution &amp; Gaming Boost rows without re-scanning all 45 OS tweaks.
+    /// </summary>
+    private void RefreshBoostMetricsInTable()
+    {
+        if (_baselineSnapshot is null || _profile is null)
+        {
+            return;
+        }
+
+        double? timerMs = null;
+        try
+        {
+            timerMs = _app.System.Native.QueryTimerResolution()?.CurrentMs;
+        }
+        catch
+        {
+            timerMs = (_afterSnapshot ?? _latestSnapshot ?? _baselineSnapshot).TimerResolutionMs;
+        }
+
+        var source = _afterSnapshot ?? _latestSnapshot ?? _baselineSnapshot;
+        var updated = source with
+        {
+            BoostActive = _app.Boost.IsActive,
+            BoostedGameName = _app.Boost.BoostedGameName,
+            ThrottledHogCount = _app.Boost.ThrottledHogCount,
+            TimerResolutionMs = timerMs,
+            TweakOptimal = _currentStates.Count > 0
+                ? new Dictionary<string, bool>(_currentStates, StringComparer.Ordinal)
+                : source.TweakOptimal,
+        };
+        _latestSnapshot = updated;
+        _afterSnapshot = updated;
+
+        var plan = CurrentPlan();
+        UpdateMetricsTable(
+            DiagnosticComparer.Recount(_baselineSnapshot, plan),
+            DiagnosticComparer.Recount(updated, plan));
     }
 
     // ---------------------------------------------------------------- helpers

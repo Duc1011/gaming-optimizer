@@ -755,8 +755,13 @@ public sealed class DynamicTickTweak : TweakBase
         return Ok();
     }
 
-    private static bool IsDisabledValue(string? value) =>
-        string.Equals(value?.Trim(), "yes", StringComparison.OrdinalIgnoreCase);
+    private static readonly HashSet<string> AffirmativeValues = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "yes", "true", "1", "có", "ja", "oui", "sí", "si", "sim", "да", "はい", "是",
+    };
+
+    public static bool IsDisabledValue(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && AffirmativeValues.Contains(value.Trim());
 
     public override TweakState GetCurrentState(TweakContext context)
     {

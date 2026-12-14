@@ -98,6 +98,8 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        // Safety net: ensures GamingBoostService.Stop() and SaveState() always run (e.g. --tray exit without ever showing window).
+        _window?.PrepareForSessionEnd();
         _tray?.Dispose();
         _showWait?.Unregister(null);
         _showSignal?.Dispose();

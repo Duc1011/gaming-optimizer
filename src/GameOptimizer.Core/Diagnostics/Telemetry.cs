@@ -62,8 +62,9 @@ public static class TelemetryFormat
             if (curGen is > 0 && maxGen is > 0 && curWidth is > 0 && maxWidth is > 0)
             {
                 pcieSummary = $"PCIe Gen{curGen} x{curWidth} (tối đa Gen{maxGen} x{maxWidth})";
-                // Width mismatch is always real (wrong slot / riser); Gen drops at idle via ASPM so only flag under load.
-                pcieMismatch = curWidth < maxWidth || (utilPct is >= 50 && curGen < maxGen);
+                // Only flag width mismatch under non-idle load (>= 15% util, or when util unavailable) so Optimus
+                // laptops dropping lanes at deep idle do not trigger false warnings; Gen only checked under >= 50% load.
+                pcieMismatch = (utilPct is null or >= 15 && curWidth < maxWidth) || (utilPct is >= 50 && curGen < maxGen);
             }
         }
 
