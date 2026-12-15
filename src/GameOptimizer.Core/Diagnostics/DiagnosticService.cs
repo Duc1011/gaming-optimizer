@@ -113,6 +113,8 @@ public sealed class DiagnosticService : IDiagnosticService
             BackgroundHogCount = local.load?.BackgroundHogCount ?? 0,
             BackgroundHogRamMb = local.load?.BackgroundHogRamMb ?? 0,
             ActiveHogNames = local.load?.ActiveHogNames ?? Array.Empty<string>(),
+            BackgroundHogVramMb = local.load?.BackgroundHogVramMb ?? 0,
+            ActiveVramHogNames = local.load?.ActiveVramHogNames ?? Array.Empty<string>(),
             TimerResolutionMs = local.timer?.CurrentMs,
             PingMeasured = ping is not null,
             PingTarget = ping is not null ? DefaultPingTarget : string.Empty,

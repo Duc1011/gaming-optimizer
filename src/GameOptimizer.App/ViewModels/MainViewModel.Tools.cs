@@ -13,6 +13,8 @@ namespace GameOptimizer.UI.ViewModels;
 /// Tools added after the WinTuner comparison: MSI Afterburner on/off switch, CPU load test, and the warning shown when
 /// another program changed the power settings the app applied.
 /// </summary>
+public sealed record AfterburnerProfileOption(int Value, string Label);
+
 public sealed partial class MainViewModel
 {
     private static readonly TimeSpan AfterburnerPollInterval = TimeSpan.FromSeconds(3);
@@ -23,18 +25,100 @@ public sealed partial class MainViewModel
     private bool _afterburnerBusy;
     private bool _isWindowVisible = true;
     private bool _afterburnerRefreshInFlight;
+    private bool _enableAfterburnerAutoProfile;
+    private int _afterburnerGameProfile = 1;
+    private int _afterburnerIdleProfile;
     private string _afterburnerStatusText = "Đang tìm MSI Afterburner…";
     private string _powerDriftText = string.Empty;
     private string? _lastLoggedDrift;
     private string _cpuLoadTestText = string.Empty;
     private bool _cpuLoadTestRunning;
+    private PresentMonSummary? _presentMonBefore;
+    private PresentMonSummary? _presentMonAfter;
+    private string _presentMonBeforeText = string.Empty;
+    private string _presentMonAfterText = string.Empty;
+    private string _presentMonComparisonText = string.Empty;
 
     public ICommand PickAfterburnerCommand => _pickAfterburnerCommand ??= new RelayCommand(_ => PickAfterburner());
 
     public ICommand CpuLoadTestCommand => _cpuLoadTestCommand ??= new AsyncRelayCommand(_ => RunCpuLoadTestAsync(), OnError, _ => !_cpuLoadTestRunning && !IsBusy);
 
+    public ICommand LoadPresentMonBeforeCommand => _loadPresentMonBeforeCommand ??= new RelayCommand(_ => LoadPresentMonCsv(isBefore: true));
+
+    public ICommand LoadPresentMonAfterCommand => _loadPresentMonAfterCommand ??= new RelayCommand(_ => LoadPresentMonCsv(isBefore: false));
+
+    public ICommand ClearPresentMonCommand => _clearPresentMonCommand ??= new RelayCommand(_ => ClearPresentMon());
+
     private ICommand? _pickAfterburnerCommand;
     private ICommand? _cpuLoadTestCommand;
+    private ICommand? _loadPresentMonBeforeCommand;
+    private ICommand? _loadPresentMonAfterCommand;
+    private ICommand? _clearPresentMonCommand;
+
+    public IReadOnlyList<AfterburnerProfileOption> AfterburnerGameProfileChoices { get; } = new AfterburnerProfileOption[]
+    {
+        new(1, "Profile 1"),
+        new(2, "Profile 2"),
+        new(3, "Profile 3"),
+        new(4, "Profile 4"),
+        new(5, "Profile 5"),
+    };
+
+    public IReadOnlyList<AfterburnerProfileOption> AfterburnerIdleProfileChoices { get; } = new AfterburnerProfileOption[]
+    {
+        new(0, "Không đổi"),
+        new(1, "Profile 1"),
+        new(2, "Profile 2"),
+        new(3, "Profile 3"),
+        new(4, "Profile 4"),
+        new(5, "Profile 5"),
+    };
+
+    public bool EnableAfterburnerAutoProfile
+    {
+        get => _enableAfterburnerAutoProfile;
+        set
+        {
+            if (Set(ref _enableAfterburnerAutoProfile, value))
+            {
+                _app.Boost.EnableAfterburnerAutoProfile = value;
+                _state.EnableAfterburnerAutoProfile = value;
+                SaveState();
+                RefreshBoostStatus();
+            }
+        }
+    }
+
+    public int AfterburnerGameProfile
+    {
+        get => _afterburnerGameProfile;
+        set
+        {
+            var clamped = Math.Clamp(value, 1, 5);
+            if (Set(ref _afterburnerGameProfile, clamped))
+            {
+                _app.Boost.AfterburnerGameProfile = clamped;
+                _state.AfterburnerGameProfile = clamped;
+                SaveState();
+                RefreshBoostStatus();
+            }
+        }
+    }
+
+    public int AfterburnerIdleProfile
+    {
+        get => _afterburnerIdleProfile;
+        set
+        {
+            var normalized = value is >= 1 and <= 5 ? value : 0;
+            if (Set(ref _afterburnerIdleProfile, normalized))
+            {
+                _app.Boost.AfterburnerIdleProfile = normalized;
+                _state.AfterburnerIdleProfile = normalized;
+                SaveState();
+            }
+        }
+    }
 
     // ---------------------------------------------------------------- MSI Afterburner
 
@@ -90,6 +174,7 @@ public sealed partial class MainViewModel
     {
         var custom = _state.AfterburnerPath;
         _afterburnerExe = await Task.Run(() => SafeLocate(custom));
+        _app.Boost.AfterburnerExePath = _afterburnerExe;
         NotifyAfterburner();
         await RefreshAfterburnerStateAsync();
         if (_afterburnerExe is not null)
@@ -251,11 +336,123 @@ public sealed partial class MainViewModel
         }
 
         _afterburnerExe = path;
+        _app.Boost.AfterburnerExePath = path;
         _state.AfterburnerPath = path;
         SaveState();
         _app.Log.Info($"Đã lưu đường dẫn MSI Afterburner: {path}");
         NotifyAfterburner();
         _ = RefreshAfterburnerStateAsync();
+    }
+
+    // ---------------------------------------------------------------- PresentMon CSV A/B Comparator
+
+    public string PresentMonBeforeText
+    {
+        get => _presentMonBeforeText;
+        private set
+        {
+            if (Set(ref _presentMonBeforeText, value))
+            {
+                OnPropertyChanged(nameof(HasPresentMonResult));
+            }
+        }
+    }
+
+    public string PresentMonAfterText
+    {
+        get => _presentMonAfterText;
+        private set
+        {
+            if (Set(ref _presentMonAfterText, value))
+            {
+                OnPropertyChanged(nameof(HasPresentMonResult));
+            }
+        }
+    }
+
+    public string PresentMonComparisonText
+    {
+        get => _presentMonComparisonText;
+        private set
+        {
+            if (Set(ref _presentMonComparisonText, value))
+            {
+                OnPropertyChanged(nameof(HasPresentMonComparison));
+            }
+        }
+    }
+
+    public bool HasPresentMonResult => _presentMonBeforeText.Length > 0 || _presentMonAfterText.Length > 0;
+
+    public bool HasPresentMonComparison => _presentMonComparisonText.Length > 0;
+
+    private void LoadPresentMonCsv(bool isBefore)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = isBefore ? "Chọn tệp CSV PresentMon Trước (A)" : "Chọn tệp CSV PresentMon Sau (B)",
+            Filter = "PresentMon / CapFrameX CSV (*.csv)|*.csv|Tất cả tệp (*.*)|*.*",
+            Multiselect = false,
+            CheckFileExists = true,
+        };
+
+        if (dialog.ShowDialog() != true || dialog.FileNames.Length == 0)
+        {
+            return;
+        }
+
+        var (summary, error) = PresentMonAnalyzer.ParseFile(dialog.FileNames[0]);
+        if (summary is null)
+        {
+            var msg = error ?? "Không đọc được tệp PresentMon CSV.";
+            if (isBefore)
+            {
+                _presentMonBefore = null;
+                PresentMonBeforeText = $"Lượt A lỗi: {msg}";
+            }
+            else
+            {
+                _presentMonAfter = null;
+                PresentMonAfterText = $"Lượt B lỗi: {msg}";
+            }
+
+            PresentMonComparisonText = string.Empty;
+            _app.Log.Warn($"PresentMon CSV: {msg}");
+            return;
+        }
+
+        if (isBefore)
+        {
+            _presentMonBefore = summary;
+            PresentMonBeforeText = PresentMonAnalyzer.FormatSummary("Trước (A)", summary);
+            _app.Log.Info(PresentMonBeforeText);
+        }
+        else
+        {
+            _presentMonAfter = summary;
+            PresentMonAfterText = PresentMonAnalyzer.FormatSummary("Sau (B)", summary);
+            _app.Log.Info(PresentMonAfterText);
+        }
+
+        if (_presentMonBefore is not null && _presentMonAfter is not null)
+        {
+            var comparison = PresentMonAnalyzer.Compare(_presentMonBefore, _presentMonAfter);
+            PresentMonComparisonText = comparison.SummaryText;
+            _app.Log.Success(comparison.SummaryText);
+        }
+        else
+        {
+            PresentMonComparisonText = string.Empty;
+        }
+    }
+
+    private void ClearPresentMon()
+    {
+        _presentMonBefore = null;
+        _presentMonAfter = null;
+        PresentMonBeforeText = string.Empty;
+        PresentMonAfterText = string.Empty;
+        PresentMonComparisonText = string.Empty;
     }
 
     private void NotifyAfterburner()

@@ -81,8 +81,11 @@
     <sys:String x:Key="Str.GamePref.Add">+ Thêm Game (.exe)</sys:String>
     <sys:String x:Key="Str.GamePref.Apply">Áp dụng GPU</sys:String>
     <sys:String x:Key="Str.GamePref.Empty">Chưa chọn game — bấm "+ Thêm Game (.exe)" để khóa game chạy GPU rời (đặc biệt hiệu quả trên Laptop Optimus / 2 GPU).</sys:String>
-    <sys:String x:Key="Str.GamePref.FrameTimeGuide">Đo FPS và 1% low</sys:String>
-    <sys:String x:Key="Str.GamePref.BenchmarkGuide">Dùng CapFrameX hoặc PresentMon đo đúng tệp .exe của game. So FPS trung bình và 1% low qua cùng một đoạn chơi, sau khi máy ổn định nhiệt.</sys:String>
+    <sys:String x:Key="Str.GamePref.FrameTimeGuide">Đo FPS và 1% low (So sánh PresentMon CSV)</sys:String>
+    <sys:String x:Key="Str.GamePref.BenchmarkGuide">Dùng CapFrameX hoặc PresentMon đo đúng tệp .exe của game qua cùng một đoạn chơi (sau khi ổn định nhiệt), rồi nạp tệp CSV Trước (A) và Sau (B) để xem Avg FPS, 1% Low và điểm nghẽn CPU/GPU.</sys:String>
+    <sys:String x:Key="Str.PresentMon.LoadBefore">Chọn CSV Trước (A)</sys:String>
+    <sys:String x:Key="Str.PresentMon.LoadAfter">Chọn CSV Sau (B)</sys:String>
+    <sys:String x:Key="Str.PresentMon.Clear">Xóa</sys:String>
 
     <sys:String x:Key="Str.Tweaks.Title">HẠNG MỤC TỐI ƯU</sys:String>
     <sys:String x:Key="Str.Tweaks.CustomHint">“Đã chọn” là mục sẽ được kiểm tra khi bấm tối ưu. Chọn “Tùy chỉnh” để sửa danh sách. Bấm “Đo lại” để cập nhật giá trị trên máy.</sys:String>
@@ -94,8 +97,12 @@
     <sys:String x:Key="Str.Reboot.Banner">Một số thay đổi cần khởi động lại máy để có hiệu lực đầy đủ.</sys:String>
     <sys:String x:Key="Str.AntiCheatNote">Chế độ 1 chạm không tắt Defender / Firewall / Core Isolation / Pagefile · Mục Chuyên sâu chỉ bật thủ công trong Tùy chỉnh và có hoàn tác 100%</sys:String>
     <sys:String x:Key="Str.Tools.Afterburner">MSI Afterburner · hiện FPS / nhiệt độ trong game</sys:String>
-    <sys:String x:Key="Str.Tools.AfterburnerTip">BẬT: mở MSI Afterburner (nó tự chạy RTSS để hiện FPS, nhiệt độ ngay trong game). TẮT: đóng Afterburner và RTSS. App chỉ mở/đóng chương trình bạn đã cài, không chỉnh xung GPU và không can thiệp vào game. Nên bật/tắt khi đang ở ngoài game.</sys:String>
+    <sys:String x:Key="Str.Tools.AfterburnerTip">BẬT: mở MSI Afterburner (nó tự chạy RTSS để hiện FPS, nhiệt độ ngay trong game). TẮT: đóng Afterburner và RTSS. App chỉ gọi chương trình bạn đã cài và hỗ trợ tự chuyển Profile đã lưu sẵn khi vào/thoát game.</sys:String>
     <sys:String x:Key="Str.Tools.AfterburnerPick">Chọn file MSIAfterburner.exe…</sys:String>
+    <sys:String x:Key="Str.Tools.AfterburnerAutoProfile">Tự đổi Profile khi vào / thoát game</sys:String>
+    <sys:String x:Key="Str.Tools.AfterburnerAutoProfileTip">Khi Gaming Boost bật và phát hiện game vào cửa sổ trước, tự áp Profile undervolt/OC bạn đã lưu trong MSI Afterburner (ví dụ Profile 1) và trả về Profile mặc định khi thoát game.</sys:String>
+    <sys:String x:Key="Str.Tools.AfterburnerGameProfile">Khi vào game:</sys:String>
+    <sys:String x:Key="Str.Tools.AfterburnerIdleProfile">Khi thoát game:</sys:String>
     <sys:String x:Key="Str.Tools.CpuLoadTest">Đo xung CPU khi tải (2 giây)</sys:String>
     <sys:String x:Key="Str.Tools.CpuLoadTestTip">Cho mọi nhân CPU chạy hết công suất 2 giây và đo xung thực tế (bộ đếm hiệu năng của Windows). Xung cao nhất vượt xung gốc = Turbo Boost đang bật; ≈ xung gốc = Turbo Boost tắt (chế độ Siêu mát có hiệu lực).</sys:String>
 </ResourceDictionary>

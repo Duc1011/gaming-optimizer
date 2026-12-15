@@ -984,3 +984,45 @@ public sealed class FakeMachinePolicy : IMachinePolicyService
         return true;
     }
 }
+
+public sealed class FakeAfterburnerController : IAfterburnerController
+{
+    public bool IsAfterburnerRunning { get; set; }
+
+    public bool IsOverlayRunning { get; set; }
+
+    public string? LocatedPath { get; set; } = @"C:\Program Files (x86)\MSI Afterburner\MSIAfterburner.exe";
+
+    public bool FailApplyProfile { get; set; }
+
+    public List<int> AppliedProfiles { get; } = new();
+
+    public string? Locate(string? customPath) => customPath ?? LocatedPath;
+
+    public bool Start(string afterburnerExe, out string error)
+    {
+        error = string.Empty;
+        IsAfterburnerRunning = true;
+        return true;
+    }
+
+    public bool ApplyProfile(string afterburnerExe, int profileNumber, out string error)
+    {
+        if (FailApplyProfile || profileNumber is < 1 or > 5)
+        {
+            error = "simulated failure";
+            return false;
+        }
+
+        error = string.Empty;
+        AppliedProfiles.Add(profileNumber);
+        return true;
+    }
+
+    public int Stop(out string error)
+    {
+        error = string.Empty;
+        IsAfterburnerRunning = false;
+        return 1;
+    }
+}

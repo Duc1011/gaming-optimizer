@@ -1,3 +1,8 @@
+# Cập nhật ngày 15/12/2026
+
+- Hoàn thiện 4 tính năng hoàn thiện cuối (trên nền 46 hạng mục tối ưu): **MSI Afterburner Auto-Profile** trong `GamingBoostService` & UI (tự đổi Profile 1–5 khi vào game, trả Profile khi thoát/dừng Boost, lưu vào `state.json`), **đo VRAM ứng dụng nền** qua PDH (`\GPU Process Memory(*)\Dedicated Usage` — cảnh báo khi app nền chiếm nhiều VRAM trên GPU ≤ 8 GB), **bộ so sánh PresentMon CSV (A/B)** tích hợp sẵn trong UI (Avg FPS, 1% Low, 0.1% Low, phân loại nghẽn CPU/GPU), và cập nhật toàn bộ [`README.md`](README.md).
+- Build `Release` sạch **0 cảnh báo, 0 lỗi**; vượt qua **200/200 test**; xuất lại bản thực thi đơn `dist\GameOptimizer.exe`.
+
 # Cập nhật ngày 14/12/2026
 
 - Đã hoàn tất nâng cấp toàn diện 45 hạng mục tối ưu FPS (bổ sung 14 hạng mục chuyên sâu theo phần cứng), Gaming Boost nâng cấp (CPU Sets P-Core/V-Cache, I/O & Page Priority, VoiceApps nhẹ chỉ hạ `BELOW_NORMAL`, bỏ `nvbroadcast`, Standby auto-purge chỉ chạy trong trận, Timer 0.5 ms tự khóa trên Win11 khi chưa bật Global Timer, tự phục hồi `WSearch` sau crash), chẩn đoán phần cứng/BIOS (RAM Dual-Channel/XMP lọc LPDDR hàn chết, Hz màn hình, PCIe link dưới tải, GPU throttle) và vá toàn bộ lỗi từ đợt rà soát chéo (BitLocker suspend trước khi ghi BCD, lọc thư mục nhạy cảm & lỗi đọc Defender, lọc launcher/installer cho CFG & ReBAR, khóa CPU Mitigations trên CPU mới như Ryzen 7 6800H, chặn tắt VBS khi phát hiện Vanguard/FACEIT/GPO, chuyển `sys.tasks`/`sys.nvme`/`gpu.amdlargepage` về `CustomOnly`, bỏ `DusmSvc`, chuẩn hóa NVAPI Trilinear/Aniso, tắt cảnh báo `WFAC010`).

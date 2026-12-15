@@ -8,6 +8,31 @@ namespace GameOptimizer.Diagnostics;
 /// <summary>Pure parsing / formatting for CPU and GPU telemetry (no Windows calls, unit-tested).</summary>
 public static class TelemetryFormat
 {
+    public static bool TryParsePidFromGpuInstance(string? instanceName, out int pid)
+    {
+        pid = 0;
+        if (string.IsNullOrWhiteSpace(instanceName))
+        {
+            return false;
+        }
+
+        const string prefix = "pid_";
+        var idx = instanceName.IndexOf(prefix, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0)
+        {
+            return false;
+        }
+
+        var start = idx + prefix.Length;
+        var end = start;
+        while (end < instanceName.Length && char.IsAsciiDigit(instanceName[end]))
+        {
+            end++;
+        }
+
+        return end > start && int.TryParse(instanceName[start..end], out pid) && pid > 0;
+    }
+
     /// <summary>
     /// Parses the first GPU line of nvidia-smi csv output. Supports both the legacy 3-column format
     /// ("61, 1530, 42.17") and the extended 11-column format including throttle reason, PCIe link, utilization and VRAM.

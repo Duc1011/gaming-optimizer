@@ -103,6 +103,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _app.Boost.EnableTimerResolution = _enableTimerResolution = _state.EnableTimerResolution;
         _app.Boost.EnableAutoStandbyPurge = _enableAutoStandbyPurge = _state.EnableAutoStandbyPurge;
         _app.Boost.EnableServicePause = _enableServicePause = _state.EnableServicePause;
+        _app.Boost.EnableAfterburnerAutoProfile = _enableAfterburnerAutoProfile = _state.EnableAfterburnerAutoProfile;
+        _app.Boost.AfterburnerGameProfile = _afterburnerGameProfile = Math.Clamp(_state.AfterburnerGameProfile, 1, 5);
+        _app.Boost.AfterburnerIdleProfile = _afterburnerIdleProfile = _state.AfterburnerIdleProfile is >= 1 and <= 5 ? _state.AfterburnerIdleProfile : 0;
 
         _app.Boost.StateChanged += (_, _) => _dispatcher.InvokeAsync(() =>
         {
@@ -1536,27 +1539,46 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         HagsStateKind = "info";
         HagsDetail = "Để biết tác động trên máy này, đo FPS trung bình và 1% low trong cùng cảnh game ở từng cấu hình HAGS sau khi khởi động lại.";
 
-        // 3. Background private committed memory
+        // 3. Background private committed memory & dedicated VRAM
         var lowMemory = snap.TotalRamMb > 0 && snap.AvailableRamMb < snap.TotalRamMb / 10;
-        if (snap.BackgroundHogCount > 0)
+        var highVramDrain = snap.PrimaryGpuVramMb is > 0 and <= 8192 && snap.BackgroundHogVramMb >= 256;
+        var vramSummary = snap.BackgroundHogVramMb >= 64 ? $" · {snap.BackgroundHogVramMb} MiB VRAM" : string.Empty;
+        if (snap.BackgroundHogCount > 0 || snap.BackgroundHogVramMb >= 64)
         {
-            BgHogsStateKind = lowMemory ? "warn" : "idle";
-            BgHogsHeadline = $"{snap.BackgroundHogCount} ứng dụng nền · {snap.BackgroundHogRamMb / 1024.0:0.00} GiB bộ nhớ riêng";
+            BgHogsStateKind = (lowMemory || highVramDrain) ? "warn" : "idle";
+            BgHogsHeadline = snap.BackgroundHogCount > 0
+                ? $"{snap.BackgroundHogCount} ứng dụng nền · {snap.BackgroundHogRamMb / 1024.0:0.00} GiB RAM{vramSummary}"
+                : $"Ứng dụng nền dùng {snap.BackgroundHogVramMb} MiB VRAM";
             var preview = snap.ActiveHogNames.Take(5).ToList();
             var more = snap.ActiveHogNames.Count > preview.Count ? $" (+{snap.ActiveHogNames.Count - preview.Count})" : string.Empty;
-            var names = string.Join(", ", preview) + more;
-            BgHogsDetail = lowMemory
-                ? $"RAM khả dụng còn {snap.AvailableRamMb / 1024.0:0.0} GiB. Lưu công việc rồi đóng ứng dụng bạn chưa cần. {names}"
-                : names;
-            BgHogsToolTip = snap.ActiveHogNames.Count > 0
-                ? "Ứng dụng nền có từ 256 MiB bộ nhớ riêng, xếp từ cao xuống thấp.\n• " + string.Join("\n• ", snap.ActiveHogNames)
-                : BgHogsDetail;
+            var names = preview.Count > 0 ? string.Join(", ", preview) + more : string.Empty;
+            var vramPreview = snap.ActiveVramHogNames is { Count: > 0 }
+                ? "VRAM: " + string.Join(", ", snap.ActiveVramHogNames.Take(4))
+                : string.Empty;
+            var combinedNames = string.Join(" · ", new[] { names, vramPreview }.Where(s => !string.IsNullOrEmpty(s)));
+            BgHogsDetail = highVramDrain
+                ? $"GPU chỉ có {Math.Round(snap.PrimaryGpuVramMb / 1024.0, MidpointRounding.AwayFromZero):0} GB VRAM — nên đóng app nền ăn VRAM trước khi chơi. {combinedNames}".Trim()
+                : lowMemory
+                    ? $"RAM khả dụng còn {snap.AvailableRamMb / 1024.0:0.0} GiB. Lưu công việc rồi đóng ứng dụng bạn chưa cần. {combinedNames}".Trim()
+                    : combinedNames;
+            var tipLines = new List<string>();
+            if (snap.ActiveHogNames.Count > 0)
+            {
+                tipLines.Add("Ứng dụng nền từ 256 MiB bộ nhớ riêng:\n• " + string.Join("\n• ", snap.ActiveHogNames));
+            }
+
+            if (snap.ActiveVramHogNames is { Count: > 0 })
+            {
+                tipLines.Add("Ứng dụng nền chiếm VRAM riêng (≥ 32 MiB):\n• " + string.Join("\n• ", snap.ActiveVramHogNames));
+            }
+
+            BgHogsToolTip = tipLines.Count > 0 ? string.Join("\n\n", tipLines) : BgHogsDetail;
         }
         else
         {
             BgHogsStateKind = lowMemory ? "warn" : "ok";
             BgHogsHeadline = $"RAM khả dụng {snap.AvailableRamMb / 1024.0:0.0} GiB";
-            BgHogsDetail = "Trong nhóm ứng dụng nền đã kiểm tra, mức dùng bộ nhớ riêng của từng ứng dụng dưới 256 MiB.";
+            BgHogsDetail = "Trong nhóm ứng dụng nền đã kiểm tra, mức dùng bộ nhớ riêng của từng ứng dụng dưới 256 MiB và VRAM dưới 64 MiB.";
             BgHogsToolTip = BgHogsDetail;
         }
 
@@ -1623,6 +1645,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         else if (EnableAutoStandbyPurge)
         {
             parts.Add("Tự dọn Standby: Sẵn sàng");
+        }
+
+        if (boost.ActiveAfterburnerProfile is { } abProfile)
+        {
+            parts.Add($"Afterburner: Profile {abProfile}");
+        }
+        else if (EnableAfterburnerAutoProfile && HasAfterburner)
+        {
+            parts.Add($"Afterburner: Sẵn sàng (P{AfterburnerGameProfile})");
         }
 
         BoostRuntimeDetailsText = string.Join(" · ", parts);

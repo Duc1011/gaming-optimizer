@@ -33,7 +33,9 @@ public sealed record SystemLoadInfo(
     int BackgroundProcessCount,
     int BackgroundHogCount,
     long BackgroundHogRamMb,
-    IReadOnlyList<string> ActiveHogNames);
+    IReadOnlyList<string> ActiveHogNames,
+    long BackgroundHogVramMb = 0,
+    IReadOnlyList<string>? ActiveVramHogNames = null);
 
 public enum MetricDirection
 {
@@ -141,6 +143,10 @@ public sealed record DiagnosticSnapshot
     public long BackgroundHogRamMb { get; init; }
 
     public IReadOnlyList<string> ActiveHogNames { get; init; } = Array.Empty<string>();
+
+    public long BackgroundHogVramMb { get; init; }
+
+    public IReadOnlyList<string> ActiveVramHogNames { get; init; } = Array.Empty<string>();
 
     public bool PingMeasured { get; init; }
 

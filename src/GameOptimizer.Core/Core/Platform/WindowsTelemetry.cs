@@ -18,8 +18,83 @@ namespace GameOptimizer.Core.Platform;
 internal static class WindowsTelemetry
 {
     private const string PerformanceCounterPath = @"\Processor Information(_Total)\% Processor Performance";
+    private const string GpuDedicatedMemoryCounterPath = @"\GPU Process Memory(*)\Dedicated Usage";
     private const uint PdhFmtDouble = 0x00000200;
+    private const uint PdhFmtLarge = 0x00000400;
+    private const uint PdhMoreData = 0x800007D2;
     private static readonly TimeSpan SampleGap = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// Reads dedicated GPU VRAM bytes per process from PDH (<c>\GPU Process Memory(*)\Dedicated Usage</c>).
+    /// Instantaneous single-sample counter (no Sleep); returns an empty map when unavailable.
+    /// </summary>
+    public static Dictionary<int, long> QueryProcessDedicatedVramBytes()
+    {
+        var byPid = new Dictionary<int, long>();
+        if (!OperatingSystem.IsWindows())
+        {
+            return byPid;
+        }
+
+        var query = IntPtr.Zero;
+        var buffer = IntPtr.Zero;
+        try
+        {
+            if (PdhOpenQuery(null, IntPtr.Zero, out query) != 0
+                || PdhAddEnglishCounter(query, GpuDedicatedMemoryCounterPath, IntPtr.Zero, out var counter) != 0
+                || PdhCollectQueryData(query) != 0)
+            {
+                return byPid;
+            }
+
+            uint bufferSize = 0;
+            var status = PdhGetFormattedCounterArray(counter, PdhFmtLarge, ref bufferSize, out var itemCount, IntPtr.Zero);
+            if (status != PdhMoreData || bufferSize == 0)
+            {
+                return byPid;
+            }
+
+            buffer = Marshal.AllocHGlobal(checked((int)bufferSize));
+            if (PdhGetFormattedCounterArray(counter, PdhFmtLarge, ref bufferSize, out itemCount, buffer) != 0 || itemCount == 0)
+            {
+                return byPid;
+            }
+
+            var stride = Marshal.SizeOf<PdhFmtCounterValueItemLarge>();
+            for (var i = 0; i < itemCount; i++)
+            {
+                var item = Marshal.PtrToStructure<PdhFmtCounterValueItemLarge>(IntPtr.Add(buffer, i * stride));
+                if (item.CStatus != 0 || item.LongValue <= 0 || item.SzName == IntPtr.Zero)
+                {
+                    continue;
+                }
+
+                var name = Marshal.PtrToStringUni(item.SzName);
+                if (GameOptimizer.Diagnostics.TelemetryFormat.TryParsePidFromGpuInstance(name, out var pid))
+                {
+                    byPid[pid] = byPid.GetValueOrDefault(pid) + item.LongValue;
+                }
+            }
+        }
+        catch
+        {
+            // PDH GPU counter unavailable on older drivers/VMs: degrade cleanly.
+        }
+        finally
+        {
+            if (buffer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+
+            if (query != IntPtr.Zero)
+            {
+                PdhCloseQuery(query);
+            }
+        }
+
+        return byPid;
+    }
 
     public static CpuClockReading? SampleCpuClock()
     {
@@ -112,6 +187,14 @@ internal static class WindowsTelemetry
         public double DoubleValue;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PdhFmtCounterValueItemLarge
+    {
+        public IntPtr SzName;
+        public uint CStatus;
+        public long LongValue;
+    }
+
     [DllImport("pdh.dll", CharSet = CharSet.Unicode)]
     private static extern uint PdhOpenQuery(string? dataSource, IntPtr userData, out IntPtr query);
 
@@ -123,6 +206,9 @@ internal static class WindowsTelemetry
 
     [DllImport("pdh.dll")]
     private static extern uint PdhGetFormattedCounterValue(IntPtr counter, uint format, out uint type, out PdhFmtCounterValue value);
+
+    [DllImport("pdh.dll", EntryPoint = "PdhGetFormattedCounterArrayW", CharSet = CharSet.Unicode)]
+    private static extern uint PdhGetFormattedCounterArray(IntPtr counter, uint format, ref uint bufferSize, out uint itemCount, IntPtr itemBuffer);
 
     [DllImport("pdh.dll")]
     private static extern uint PdhCloseQuery(IntPtr query);

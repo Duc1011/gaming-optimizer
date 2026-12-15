@@ -24,6 +24,7 @@ public sealed class GamingBoostService : IDisposable
     private readonly ILogSink _log;
     private readonly IProcessBoostService? _processBoost;
     private readonly IWindowsServiceController? _serviceController;
+    private readonly IAfterburnerController? _afterburner;
     private readonly object _gate = new();
 
     private CancellationTokenSource? _cts;
@@ -35,12 +36,19 @@ public sealed class GamingBoostService : IDisposable
     private bool _enableTimerResolution;
     private bool _serviceTransitionInFlight;
     private bool _wSearchStopFailed;
+    private bool _afterburnerApplyFailed;
+    private bool _enableAfterburnerAutoProfile;
+    private string? _afterburnerExePath;
+    private int _afterburnerGameProfile = 1;
+    private int _afterburnerIdleProfile;
     private Dictionary<int, BackgroundCpuSample> _backgroundSamples = new();
     private ProcessAdjustment? _boostedGame;
     private readonly Dictionary<int, ProcessAdjustment> _throttledHogs = new();
     private HashSet<string> _customGameProcesses = new(StringComparer.OrdinalIgnoreCase);
 
     private enum ServiceAction { None, Pause, Resume }
+
+    private enum ProfileAction { None, ApplyGame, RestoreIdle }
 
     private sealed record ProcessAdjustment(
         int Pid,
@@ -61,12 +69,14 @@ public sealed class GamingBoostService : IDisposable
         INativeSystem native,
         ILogSink log,
         IProcessBoostService? processBoost = null,
-        IWindowsServiceController? serviceController = null)
+        IWindowsServiceController? serviceController = null,
+        IAfterburnerController? afterburner = null)
     {
         _native = native;
         _log = log;
         _processBoost = processBoost;
         _serviceController = serviceController;
+        _afterburner = afterburner;
     }
 
     public event EventHandler? StateChanged;
@@ -153,6 +163,60 @@ public sealed class GamingBoostService : IDisposable
     /// <summary>Opt-in pause of Windows Search (WSearch) during active gameplay, auto-resumed on game exit / Stop.</summary>
     public bool EnableServicePause { get; set; }
 
+    /// <summary>Automatically switch MSI Afterburner profile on foreground game entry and restore on exit / Stop.</summary>
+    public bool EnableAfterburnerAutoProfile
+    {
+        get => _enableAfterburnerAutoProfile;
+        set
+        {
+            lock (_gate)
+            {
+                _enableAfterburnerAutoProfile = value;
+                _afterburnerApplyFailed = false;
+            }
+        }
+    }
+
+    public string? AfterburnerExePath
+    {
+        get => _afterburnerExePath;
+        set
+        {
+            lock (_gate)
+            {
+                _afterburnerExePath = value;
+                _afterburnerApplyFailed = false;
+            }
+        }
+    }
+
+    public int AfterburnerGameProfile
+    {
+        get => _afterburnerGameProfile;
+        set
+        {
+            lock (_gate)
+            {
+                _afterburnerGameProfile = Math.Clamp(value, 1, 5);
+                _afterburnerApplyFailed = false;
+            }
+        }
+    }
+
+    public int AfterburnerIdleProfile
+    {
+        get => _afterburnerIdleProfile;
+        set
+        {
+            lock (_gate)
+            {
+                _afterburnerIdleProfile = value is >= 1 and <= 5 ? value : 0;
+            }
+        }
+    }
+
+    public int? ActiveAfterburnerProfile { get; private set; }
+
     /// <summary>Replaces the executable names recognized as games without racing the worker.</summary>
     public void SetCustomGameProcesses(IEnumerable<string> names)
     {
@@ -175,6 +239,7 @@ public sealed class GamingBoostService : IDisposable
             _cts = new CancellationTokenSource();
             var token = _cts.Token;
             _wSearchStopFailed = false;
+            _afterburnerApplyFailed = false;
             IsActive = true;
             SyncTimerResolutionLocked();
             _log.Info("Gaming Boost bật. Đang chờ game ở cửa sổ trước.");
@@ -187,6 +252,9 @@ public sealed class GamingBoostService : IDisposable
     public void Stop()
     {
         var resumeSearch = false;
+        string? restoreAfterburnerExe = null;
+        var restoreAfterburnerProfile = 0;
+
         lock (_gate)
         {
             if (!IsActive)
@@ -203,17 +271,40 @@ public sealed class GamingBoostService : IDisposable
             resumeSearch = IsSearchServicePaused;
             IsSearchServicePaused = false;
             _wSearchStopFailed = false;
+            _afterburnerApplyFailed = false;
+            if (ActiveAfterburnerProfile is not null)
+            {
+                ActiveAfterburnerProfile = null;
+                if (_afterburnerIdleProfile is >= 1 and <= 5 && !string.IsNullOrWhiteSpace(_afterburnerExePath))
+                {
+                    restoreAfterburnerExe = _afterburnerExePath;
+                    restoreAfterburnerProfile = _afterburnerIdleProfile;
+                }
+            }
+
             ClearForegroundGame();
             IsActive = false;
             _log.Info("Gaming Boost tắt.");
         }
 
-        // Run SCM service resume OUTSIDE _gate so we never deadlock or stall callers waiting on _gate.
+        // Run SCM service resume & Afterburner profile restore OUTSIDE _gate so callers never deadlock or stall.
         if (resumeSearch && _serviceController is not null)
         {
             if (_serviceController.Start(SearchServiceName, TimeSpan.FromSeconds(5)))
             {
                 _log.Info("Gaming Boost: đã khởi động lại Windows Search (WSearch).");
+            }
+        }
+
+        if (restoreAfterburnerProfile is >= 1 and <= 5 && !string.IsNullOrWhiteSpace(restoreAfterburnerExe) && _afterburner is not null)
+        {
+            if (_afterburner.ApplyProfile(restoreAfterburnerExe, restoreAfterburnerProfile, out var abError))
+            {
+                _log.Info($"Gaming Boost: đã trả MSI Afterburner về Profile {restoreAfterburnerProfile}.");
+            }
+            else if (!string.IsNullOrWhiteSpace(abError))
+            {
+                _log.Warn($"Gaming Boost: không trả được MSI Afterburner về Profile {restoreAfterburnerProfile}: {abError}");
             }
         }
 
@@ -227,6 +318,9 @@ public sealed class GamingBoostService : IDisposable
     {
         var stateChanged = false;
         var serviceAction = ServiceAction.None;
+        var profileAction = ProfileAction.None;
+        var profileNumber = 0;
+        string? profileExe = null;
 
         lock (_gate)
         {
@@ -236,7 +330,7 @@ public sealed class GamingBoostService : IDisposable
             }
 
             stateChanged |= SyncTimerResolutionLocked();
-            stateChanged |= UpdateProcessBoostLocked(now, out serviceAction);
+            stateChanged |= UpdateProcessBoostLocked(now, out serviceAction, out profileAction, out profileNumber, out profileExe);
             stateChanged |= CheckAutoStandbyPurgeLocked(now);
             if (serviceAction != ServiceAction.None)
             {
@@ -244,10 +338,15 @@ public sealed class GamingBoostService : IDisposable
             }
         }
 
-        // Execute WSearch SCM Stop/Start outside _gate so Stop() / UI property toggles never block for 5–10 s.
+        // Execute WSearch SCM Stop/Start and Afterburner CLI outside _gate so Stop() / UI property toggles never stall.
         if (serviceAction != ServiceAction.None)
         {
             stateChanged |= ExecuteServiceActionOutsideLock(serviceAction);
+        }
+
+        if (profileAction != ProfileAction.None)
+        {
+            stateChanged |= ExecuteProfileActionOutsideLock(profileAction, profileNumber, profileExe);
         }
 
         if (stateChanged)
@@ -390,15 +489,83 @@ public sealed class GamingBoostService : IDisposable
         return false;
     }
 
-    private bool UpdateProcessBoostLocked(DateTime now, out ServiceAction serviceAction)
+    private bool ExecuteProfileActionOutsideLock(ProfileAction action, int profileNumber, string? exe)
+    {
+        if (action == ProfileAction.None || _afterburner is null || string.IsNullOrWhiteSpace(exe))
+        {
+            return false;
+        }
+
+        if (!_afterburner.ApplyProfile(exe, profileNumber, out var error))
+        {
+            lock (_gate)
+            {
+                if (action == ProfileAction.ApplyGame)
+                {
+                    _afterburnerApplyFailed = true;
+                }
+            }
+
+            _log.Warn($"Gaming Boost: không đổi được MSI Afterburner Profile {profileNumber}: {error}");
+            return false;
+        }
+
+        if (action == ProfileAction.ApplyGame)
+        {
+            string? undoExe = null;
+            var undoProfile = 0;
+            lock (_gate)
+            {
+                if (!IsActive || !_enableAfterburnerAutoProfile || _foregroundGamePid is null)
+                {
+                    if (_afterburnerIdleProfile is >= 1 and <= 5 && !string.IsNullOrWhiteSpace(_afterburnerExePath))
+                    {
+                        undoExe = _afterburnerExePath;
+                        undoProfile = _afterburnerIdleProfile;
+                    }
+                }
+                else
+                {
+                    ActiveAfterburnerProfile = profileNumber;
+                    _log.Info($"Gaming Boost: đã chuyển MSI Afterburner sang Profile {profileNumber}.");
+                    return true;
+                }
+            }
+
+            if (undoProfile is >= 1 and <= 5 && !string.IsNullOrWhiteSpace(undoExe))
+            {
+                _afterburner.ApplyProfile(undoExe, undoProfile, out _);
+            }
+
+            return false;
+        }
+
+        _log.Info($"Gaming Boost: đã trả MSI Afterburner về Profile {profileNumber}.");
+        return true;
+    }
+
+    private bool UpdateProcessBoostLocked(
+        DateTime now,
+        out ServiceAction serviceAction,
+        out ProfileAction profileAction,
+        out int profileNumber,
+        out string? profileExe)
     {
         serviceAction = ServiceAction.None;
+        profileAction = ProfileAction.None;
+        profileNumber = 0;
+        profileExe = null;
         if (_processBoost is null)
         {
             return false;
         }
 
-        var wantsAnyGameFeature = EnableProcessBoost || EnableBackgroundThrottle || EnableCpuSetPinning || EnableServicePause || EnableAutoStandbyPurge;
+        var wantsAnyGameFeature = EnableProcessBoost
+            || EnableBackgroundThrottle
+            || EnableCpuSetPinning
+            || EnableServicePause
+            || EnableAutoStandbyPurge
+            || _enableAfterburnerAutoProfile;
         var fg = wantsAnyGameFeature ? _processBoost.GetForegroundProcess() : null;
         var fgIsGame = fg is not null && ProcessBoostRules.IsLikelyGame(fg, _customGameProcesses);
 
@@ -406,12 +573,25 @@ public sealed class GamingBoostService : IDisposable
         {
             if (_foregroundGamePid is null)
             {
+                var changedWhileIdle = false;
                 if (IsSearchServicePaused && !_serviceTransitionInFlight && _serviceController is not null)
                 {
                     serviceAction = ServiceAction.Resume;
                 }
 
-                return false;
+                if (ActiveAfterburnerProfile is not null)
+                {
+                    ActiveAfterburnerProfile = null;
+                    changedWhileIdle = true;
+                    if (_afterburnerIdleProfile is >= 1 and <= 5 && !string.IsNullOrWhiteSpace(_afterburnerExePath) && _afterburner is not null)
+                    {
+                        profileAction = ProfileAction.RestoreIdle;
+                        profileNumber = _afterburnerIdleProfile;
+                        profileExe = _afterburnerExePath;
+                    }
+                }
+
+                return changedWhileIdle;
             }
 
             // Keep boost alive briefly during alt-tab / multi-monitor clicks if the game process is still running.
@@ -432,6 +612,18 @@ public sealed class GamingBoostService : IDisposable
                 serviceAction = ServiceAction.Resume;
             }
 
+            if (ActiveAfterburnerProfile is not null)
+            {
+                ActiveAfterburnerProfile = null;
+                if (_afterburnerIdleProfile is >= 1 and <= 5 && !string.IsNullOrWhiteSpace(_afterburnerExePath) && _afterburner is not null)
+                {
+                    profileAction = ProfileAction.RestoreIdle;
+                    profileNumber = _afterburnerIdleProfile;
+                    profileExe = _afterburnerExePath;
+                }
+            }
+
+            _afterburnerApplyFailed = false;
             ClearForegroundGame();
             return true;
         }
@@ -442,6 +634,7 @@ public sealed class GamingBoostService : IDisposable
         {
             RestoreAllProcessesLocked(logRestore: false);
             ClearForegroundGame();
+            _afterburnerApplyFailed = false;
             _foregroundGamePid = fg.ProcessId;
             _foregroundGameIdentity = _processBoost.GetProcessIdentity(fg.ProcessId);
             ForegroundGameName = fg.ProcessName;
@@ -507,6 +700,31 @@ public sealed class GamingBoostService : IDisposable
             else if (!EnableServicePause && IsSearchServicePaused)
             {
                 serviceAction = ServiceAction.Resume;
+            }
+        }
+
+        var wantAutoProfile = _enableAfterburnerAutoProfile
+            && !string.IsNullOrWhiteSpace(_afterburnerExePath)
+            && _afterburnerGameProfile is >= 1 and <= 5
+            && _afterburner is not null;
+        if (wantAutoProfile)
+        {
+            if (ActiveAfterburnerProfile != _afterburnerGameProfile && !_afterburnerApplyFailed)
+            {
+                profileAction = ProfileAction.ApplyGame;
+                profileNumber = _afterburnerGameProfile;
+                profileExe = _afterburnerExePath;
+            }
+        }
+        else if (ActiveAfterburnerProfile is not null)
+        {
+            ActiveAfterburnerProfile = null;
+            changed = true;
+            if (_afterburnerIdleProfile is >= 1 and <= 5 && !string.IsNullOrWhiteSpace(_afterburnerExePath) && _afterburner is not null)
+            {
+                profileAction = ProfileAction.RestoreIdle;
+                profileNumber = _afterburnerIdleProfile;
+                profileExe = _afterburnerExePath;
             }
         }
 

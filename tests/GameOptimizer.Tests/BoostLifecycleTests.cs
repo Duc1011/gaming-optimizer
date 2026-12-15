@@ -359,6 +359,81 @@ public sealed class BoostLifecycleTests
         }
     }
 
+    [Test]
+    public void AfterburnerAutoProfile_AppliesOnGameEnter_RestoresOnGraceExpiryAndStop_AndRoundTripsState()
+    {
+        var processes = CreateProcesses();
+        var afterburner = new FakeAfterburnerController();
+        using var boost = new GamingBoostService(new FakeNative(), NullLogSink.Instance, processes, afterburner: afterburner)
+        {
+            EnableAfterburnerAutoProfile = true,
+            AfterburnerExePath = @"C:\Program Files (x86)\MSI Afterburner\MSIAfterburner.exe",
+            AfterburnerGameProfile = 2,
+            AfterburnerIdleProfile = 1,
+        };
+
+        var now = DateTime.UtcNow;
+        boost.Start();
+        boost.CheckOnce(now);
+        Assert.Equal(2, boost.ActiveAfterburnerProfile);
+        Assert.Equal("2", string.Join(",", afterburner.AppliedProfiles));
+
+        // Next poll stays on Profile 2 without re-invoking Afterburner.exe.
+        boost.CheckOnce(now.AddSeconds(3));
+        Assert.Equal("2", string.Join(",", afterburner.AppliedProfiles));
+
+        // Brief alt-tab keeps game profile during 8s grace.
+        processes.Foreground = new ForegroundProcessInfo(90, "notepad", null, false, 100);
+        boost.CheckOnce(now.AddSeconds(5));
+        Assert.Equal(2, boost.ActiveAfterburnerProfile);
+
+        // Once grace expires, restores idle profile (1).
+        boost.CheckOnce(now.AddSeconds(15));
+        Assert.True(boost.ActiveAfterburnerProfile is null);
+        Assert.Equal("2,1", string.Join(",", afterburner.AppliedProfiles));
+
+        // Re-entering game applies Profile 2 again, and Stop() restores idle Profile 1.
+        processes.Foreground = new ForegroundProcessInfo(10, "wwm", null, false, 2048);
+        boost.CheckOnce(now.AddSeconds(18));
+        Assert.Equal(2, boost.ActiveAfterburnerProfile);
+        boost.Stop();
+        Assert.True(boost.ActiveAfterburnerProfile is null);
+        Assert.Equal("2,1,2,1", string.Join(",", afterburner.AppliedProfiles));
+
+        // AfterburnerIdleProfile = 0 skips restoring when leaving game.
+        afterburner.AppliedProfiles.Clear();
+        boost.AfterburnerIdleProfile = 0;
+        boost.Start();
+        boost.CheckOnce(now.AddSeconds(21));
+        Assert.Equal(2, boost.ActiveAfterburnerProfile);
+        boost.Stop();
+        Assert.Equal("2", string.Join(",", afterburner.AppliedProfiles));
+
+        // AppState persists Afterburner Auto-Profile settings via JSON.
+        var dir = Path.Combine(Path.GetTempPath(), "GoAbProfileTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new JsonAppStateStore(Path.Combine(dir, "state.json"));
+            store.Save(new AppState
+            {
+                EnableAfterburnerAutoProfile = true,
+                AfterburnerGameProfile = 3,
+                AfterburnerIdleProfile = 1,
+            });
+            var reloaded = store.Load();
+            Assert.True(reloaded.EnableAfterburnerAutoProfile);
+            Assert.Equal(3, reloaded.AfterburnerGameProfile);
+            Assert.Equal(1, reloaded.AfterburnerIdleProfile);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
     private static void SampleBusyBrowser(GamingBoostService boost, FakeProcessBoost processes, DateTime now)
     {
         boost.CheckOnce(now);

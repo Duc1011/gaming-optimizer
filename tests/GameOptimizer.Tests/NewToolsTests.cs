@@ -2,6 +2,7 @@ using GameOptimizer.Core.Constants;
 using GameOptimizer.Core.Contracts;
 using GameOptimizer.Core.Engine;
 using GameOptimizer.Core.Models;
+using GameOptimizer.Core.Platform;
 using GameOptimizer.Core.Safety;
 using GameOptimizer.Diagnostics;
 using GameOptimizer.Tweaks.Cpu;
@@ -251,5 +252,92 @@ public sealed class NewToolsTests
         AppStateRecorder.RecordPowerFingerprint(state, new[] { "sys.visualfx" }, Array.Empty<string>(),
             new[] { CoreParkingTweak.TweakId }, before, dryRun: false);
         Assert.Equal(after, state.PowerAfterApply, "unrelated run keeps the record");
+    }
+
+    // ------------------------------------------------------------------ background VRAM & PresentMon CSV
+
+    [Test]
+    public void BackgroundVram_ParsesPdhInstancePid_AndPropagatesThroughDiagnostics()
+    {
+        Assert.True(TelemetryFormat.TryParsePidFromGpuInstance("pid_18420_luid_0x00000000_0x00010234_phys_0", out var pid1));
+        Assert.Equal(18420, pid1);
+        Assert.True(TelemetryFormat.TryParsePidFromGpuInstance("PID_904_luid_0x0", out var pid2));
+        Assert.Equal(904, pid2);
+        Assert.False(TelemetryFormat.TryParsePidFromGpuInstance("_Total", out _));
+        Assert.False(TelemetryFormat.TryParsePidFromGpuInstance("pid_abc_luid", out _));
+
+        using var env = new TestEnvironment(Profiles.Desktop(gpu: Profiles.Rtx4070));
+        env.Native.LoadInfo = new SystemLoadInfo(
+            BackgroundProcessCount: 55,
+            BackgroundHogCount: 2,
+            BackgroundHogRamMb: 1800,
+            ActiveHogNames: new[] { "opera", "discord" },
+            BackgroundHogVramMb: 420,
+            ActiveVramHogNames: new[] { "opera (340 MiB)", "discord (80 MiB)" });
+
+        var plan = env.Orchestrator.BuildPlan(env.Profile, UserPreset.Balanced);
+        var snap = new DiagnosticService(env.Services, env.Log)
+            .CaptureAsync(env.Profile, plan, UserPreset.Balanced, env.Options)
+            .GetAwaiter()
+            .GetResult();
+        Assert.Equal(420L, snap.BackgroundHogVramMb);
+        Assert.Equal("opera (340 MiB)|discord (80 MiB)", string.Join("|", snap.ActiveVramHogNames));
+    }
+
+    [Test]
+    public void PresentMonAnalyzer_ParsesV1AndV2Csv_ClassifiesBottleneck_AndComparesAB()
+    {
+        // PresentMon v1 style (msBetweenPresents + msGPUActive): GPU-bound (~9.5 ms GPU busy / ~10.0 ms frame = 95%).
+        const string csvBefore = """
+            Application,ProcessID,SwapChainAddress,Runtime,SyncInterval,PresentFlags,Dropped,TimeInSeconds,msBetweenPresents,msGPUActive
+            wwm.exe,1234,0x00,D3D12,0,0,0,0.10,10.0,9.5
+            wwm.exe,1234,0x00,D3D12,0,0,0,0.11,10.0,9.5
+            wwm.exe,1234,0x00,D3D12,0,0,0,0.12,10.0,9.5
+            wwm.exe,1234,0x00,D3D12,0,0,0,0.13,10.0,9.5
+            wwm.exe,1234,0x00,D3D12,0,0,0,0.14,10.0,9.5
+            wwm.exe,1234,0x00,D3D12,0,0,0,0.15,10.0,9.5
+            wwm.exe,1234,0x00,D3D12,0,0,0,0.16,10.0,9.5
+            wwm.exe,1234,0x00,D3D12,0,0,0,0.17,10.0,9.5
+            wwm.exe,1234,0x00,D3D12,0,0,0,0.18,10.0,9.5
+            wwm.exe,1234,0x00,D3D12,0,0,0,0.19,20.0,9.5
+            """;
+
+        // PresentMon v2 style (FrameTime + GPUBusy): CPU-bound (4.0 ms GPU busy / 8.0 ms frame = 50%), higher FPS.
+        const string csvAfter = """
+            Application,ProcessID,TimeInSeconds,FrameTime,GPUBusy
+            wwm.exe,1234,0.10,8.0,4.0
+            wwm.exe,1234,0.11,8.0,4.0
+            wwm.exe,1234,0.12,8.0,4.0
+            wwm.exe,1234,0.13,8.0,4.0
+            wwm.exe,1234,0.14,8.0,4.0
+            wwm.exe,1234,0.15,8.0,4.0
+            wwm.exe,1234,0.16,8.0,4.0
+            wwm.exe,1234,0.17,8.0,4.0
+            wwm.exe,1234,0.18,8.0,4.0
+            wwm.exe,1234,0.19,10.0,4.0
+            """;
+
+        var (before, errA) = PresentMonAnalyzer.ParseCsv(new StringReader(csvBefore), "before.csv");
+        Assert.True(errA is null, errA ?? string.Empty);
+        Assert.Equal("wwm.exe", before!.Application);
+        Assert.Equal(10, before.FrameCount);
+        Assert.Equal(50.0, Math.Round(before.OnePercentLowFps, 1)); // 1000 / 20.0 ms
+        Assert.True(before.BottleneckLabel.Contains("Nghẽn GPU", StringComparison.Ordinal), before.BottleneckLabel);
+
+        var (after, errB) = PresentMonAnalyzer.ParseCsv(new StringReader(csvAfter), "after.csv");
+        Assert.True(errB is null, errB ?? string.Empty);
+        Assert.Equal(100.0, Math.Round(after!.OnePercentLowFps, 1)); // 1000 / 10.0 ms
+        Assert.True(after.BottleneckLabel.Contains("Nghẽn CPU", StringComparison.Ordinal), after.BottleneckLabel);
+
+        var cmp = PresentMonAnalyzer.Compare(before, after);
+        Assert.True(cmp.AvgFpsDelta > 20.0);
+        Assert.Equal(50.0, Math.Round(cmp.OnePercentLowDelta, 1));
+        Assert.Equal(100.0, Math.Round(cmp.OnePercentLowDeltaPercent, 1));
+        Assert.True(cmp.SummaryText.Contains("So sánh A → B", StringComparison.Ordinal), cmp.SummaryText);
+
+        // Short / malformed CSV must return error cleanly.
+        var (bad, badErr) = PresentMonAnalyzer.ParseCsv(new StringReader("ColA,ColB\n1,2\n"), "bad.csv");
+        Assert.True(bad is null);
+        Assert.True(!string.IsNullOrWhiteSpace(badErr));
     }
 }

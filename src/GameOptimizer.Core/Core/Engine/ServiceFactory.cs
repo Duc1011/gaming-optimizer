@@ -86,7 +86,8 @@ public static class ServiceFactory
         var catalog = TweakCatalog.CreateDefault();
         var backup = new JsonBackupStore(Path.Combine(dataDir, "backups"));
         var orchestrator = new TweakOrchestrator(catalog, services, backup, log, new RestorePointService(runner, registry));
-        var boost = new GamingBoostService(native, log, processBoost, serviceController);
+        var afterburner = new WindowsAfterburnerController();
+        var boost = new GamingBoostService(native, log, processBoost, serviceController, afterburner);
 
         return new AppServices
         {
@@ -96,7 +97,7 @@ public static class ServiceFactory
             Hardware = new WindowsHardwareDetector(registry, native, log),
             Diagnostics = new DiagnosticService(services, log, boost),
             Boost = boost,
-            Afterburner = new WindowsAfterburnerController(),
+            Afterburner = afterburner,
             AutoStart = new AutoStartTask(runner, dataDir),
             Log = log,
             DataDirectory = dataDir,

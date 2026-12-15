@@ -35,6 +35,15 @@ public sealed class AppState
     /// <summary>MSIAfterburner.exe chosen by the user when it is not found automatically.</summary>
     public string? AfterburnerPath { get; set; }
 
+    /// <summary>Automatically switch MSI Afterburner profile on game launch / exit while Gaming Boost is active.</summary>
+    public bool EnableAfterburnerAutoProfile { get; set; }
+
+    /// <summary>MSI Afterburner profile (1..5) applied when a game enters the foreground.</summary>
+    public int AfterburnerGameProfile { get; set; } = 1;
+
+    /// <summary>MSI Afterburner profile (0 = keep current, 1..5 = restore) applied when leaving a game or stopping Boost.</summary>
+    public int AfterburnerIdleProfile { get; set; }
+
     /// <summary>Preset of the most recent real (non dry-run) optimization.</summary>
     public UserPreset? LastAppliedPreset { get; set; }
 

@@ -125,6 +125,8 @@ public sealed class WindowsNativeSystem : INativeSystem
     {
         var totalProcs = 0;
         var privateMemory = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var dedicatedVram = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var vramByPid = WindowsTelemetry.QueryProcessDedicatedVramBytes();
 
         foreach (var proc in Process.GetProcesses())
         {
@@ -135,6 +137,10 @@ public sealed class WindowsNativeSystem : INativeSystem
                 if (ProcessBoostRules.IsKnownNonGameApp(name) && !ProcessBoostRules.IsProtectedProcess(name))
                 {
                     privateMemory[name] = privateMemory.GetValueOrDefault(name) + proc.PrivateMemorySize64;
+                    if (vramByPid.TryGetValue(proc.Id, out var vramBytes) && vramBytes > 0)
+                    {
+                        dedicatedVram[name] = dedicatedVram.GetValueOrDefault(name) + vramBytes;
+                    }
                 }
             }
             catch
@@ -148,9 +154,21 @@ public sealed class WindowsNativeSystem : INativeSystem
         }
 
         const long minPrivateBytes = 256L * 1024 * 1024;
+        const long minVramBytes = 32L * 1024 * 1024;
         var largest = privateMemory.Where(app => app.Value >= minPrivateBytes).OrderByDescending(app => app.Value).ToList();
-        return new SystemLoadInfo(totalProcs, largest.Count, largest.Sum(app => app.Value) / (1024 * 1024),
-            largest.Select(app => app.Key).ToList());
+        var vramHogs = dedicatedVram.Where(app => app.Value >= minVramBytes).OrderByDescending(app => app.Value).ToList();
+        var totalVramMb = dedicatedVram.Values.Sum() / (1024 * 1024);
+        var vramNames = vramHogs
+            .Select(app => $"{app.Key} ({app.Value / (1024 * 1024)} MiB)")
+            .ToList();
+
+        return new SystemLoadInfo(
+            totalProcs,
+            largest.Count,
+            largest.Sum(app => app.Value) / (1024 * 1024),
+            largest.Select(app => app.Key).ToList(),
+            totalVramMb,
+            vramNames);
     }
 
     private bool TryQueryMemoryLists(out long standbyPages, out long freePages)

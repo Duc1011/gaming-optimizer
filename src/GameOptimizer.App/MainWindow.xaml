@@ -729,6 +729,33 @@
                                         <TextBlock Text="{StaticResource Str.Tools.Afterburner}" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" />
                                     </CheckBox>
                                     <TextBlock Text="{Binding AfterburnerStatusText}" Style="{StaticResource MutedText}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,6" />
+                                    <StackPanel Visibility="{Binding HasAfterburner, Converter={StaticResource BoolToVis}}" Margin="0,2,0,4">
+                                        <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableAfterburnerAutoProfile, Mode=TwoWay}"
+                                                  ToolTip="{StaticResource Str.Tools.AfterburnerAutoProfileTip}" Margin="0,0,0,6">
+                                            <TextBlock Text="{StaticResource Str.Tools.AfterburnerAutoProfile}" FontSize="11" TextWrapping="Wrap" />
+                                        </CheckBox>
+                                        <Grid Visibility="{Binding EnableAfterburnerAutoProfile, Converter={StaticResource BoolToVis}}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="8" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel>
+                                                <TextBlock Text="{StaticResource Str.Tools.AfterburnerGameProfile}" Foreground="{StaticResource Brush.Muted}" FontSize="10.5" Margin="0,0,0,3" />
+                                                <ComboBox Style="{StaticResource DarkComboBox}"
+                                                          ItemsSource="{Binding AfterburnerGameProfileChoices}"
+                                                          DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                          SelectedValue="{Binding AfterburnerGameProfile, Mode=TwoWay}" />
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="{StaticResource Str.Tools.AfterburnerIdleProfile}" Foreground="{StaticResource Brush.Muted}" FontSize="10.5" Margin="0,0,0,3" />
+                                                <ComboBox Style="{StaticResource DarkComboBox}"
+                                                          ItemsSource="{Binding AfterburnerIdleProfileChoices}"
+                                                          DisplayMemberPath="Label" SelectedValuePath="Value"
+                                                          SelectedValue="{Binding AfterburnerIdleProfile, Mode=TwoWay}" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
                                     <Button Style="{StaticResource ChipButton}" Content="{StaticResource Str.Tools.AfterburnerPick}" HorizontalAlignment="Left"
                                             Command="{Binding PickAfterburnerCommand}"
                                             Visibility="{Binding HasNoAfterburner, Converter={StaticResource BoolToVis}}" />
@@ -830,7 +857,24 @@
                                 </ItemsControl.ItemTemplate>
                             </ItemsControl>
                             <Expander Header="{StaticResource Str.GamePref.FrameTimeGuide}" Foreground="{StaticResource Brush.Accent}" Margin="0,6,0,0">
-                                <TextBlock Text="{StaticResource Str.GamePref.BenchmarkGuide}" Style="{StaticResource MutedText}" TextWrapping="Wrap" FontSize="11.5" Margin="0,6,0,0" />
+                                <StackPanel Margin="0,6,0,0">
+                                    <TextBlock Text="{StaticResource Str.GamePref.BenchmarkGuide}" Style="{StaticResource MutedText}" TextWrapping="Wrap" FontSize="11.5" />
+                                    <WrapPanel Margin="0,8,0,0">
+                                        <Button Style="{StaticResource ChipButton}" Content="{StaticResource Str.PresentMon.LoadBefore}"
+                                                Command="{Binding LoadPresentMonBeforeCommand}" Margin="0,0,6,4" />
+                                        <Button Style="{StaticResource ChipButton}" Content="{StaticResource Str.PresentMon.LoadAfter}"
+                                                Command="{Binding LoadPresentMonAfterCommand}" Margin="0,0,6,4" />
+                                        <Button Style="{StaticResource ChipButton}" Content="{StaticResource Str.PresentMon.Clear}"
+                                                Command="{Binding ClearPresentMonCommand}" Margin="0,0,0,4"
+                                                Visibility="{Binding HasPresentMonResult, Converter={StaticResource BoolToVis}}" />
+                                    </WrapPanel>
+                                    <TextBlock Text="{Binding PresentMonBeforeText}" Foreground="{StaticResource Brush.Text}" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"
+                                               Visibility="{Binding HasPresentMonResult, Converter={StaticResource BoolToVis}}" />
+                                    <TextBlock Text="{Binding PresentMonAfterText}" Foreground="{StaticResource Brush.Text}" FontSize="11" TextWrapping="Wrap" Margin="0,3,0,0"
+                                               Visibility="{Binding HasPresentMonResult, Converter={StaticResource BoolToVis}}" />
+                                    <TextBlock Text="{Binding PresentMonComparisonText}" Foreground="{StaticResource Brush.Accent}" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,0"
+                                               Visibility="{Binding HasPresentMonComparison, Converter={StaticResource BoolToVis}}" />
+                                </StackPanel>
                             </Expander>
                         </StackPanel>
                     </Border>
