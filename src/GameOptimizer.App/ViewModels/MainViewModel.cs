@@ -11,6 +11,7 @@ using GameOptimizer.Core.Models;
 using GameOptimizer.Core.Safety;
 using GameOptimizer.Diagnostics;
 using GameOptimizer.Hardware;
+using GameOptimizer.Tweaks.Cpu;
 using GameOptimizer.Tweaks.Gpu;
 using GameOptimizer.Tweaks.Memory;
 using GameOptimizer.Tweaks.Network;
@@ -84,6 +85,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private string _bgHogsHeadline = "Đang quét ứng dụng nền…";
     private string _bgHogsDetail = string.Empty;
     private string _bgHogsToolTip = string.Empty;
+    private string _thermalStateKind = "idle";
+    private string _thermalHeadline = "Đang đo nhiệt độ CPU & GPU…";
+    private string _thermalDetail = string.Empty;
+    private string _thermalToolTip = string.Empty;
+    private bool _isThermalThrottling;
+    private string _thermalAlertBannerText = string.Empty;
+    private bool _enableThermalAlerts = true;
 
     // Runtime Gaming Boost live status
     private string _boostProcessStatusText = "Gaming Boost đang tắt.";
@@ -106,6 +114,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _app.Boost.EnableAfterburnerAutoProfile = _enableAfterburnerAutoProfile = _state.EnableAfterburnerAutoProfile;
         _app.Boost.AfterburnerGameProfile = _afterburnerGameProfile = Math.Clamp(_state.AfterburnerGameProfile, 1, 5);
         _app.Boost.AfterburnerIdleProfile = _afterburnerIdleProfile = _state.AfterburnerIdleProfile is >= 1 and <= 5 ? _state.AfterburnerIdleProfile : 0;
+        _app.ThermalMonitor.Enabled = _enableThermalAlerts = _state.EnableThermalAlerts;
+
+        _app.ThermalMonitor.SnapshotUpdated += (_, snap) => _dispatcher.InvokeAsync(() => ApplyThermalSnapshot(snap));
+        _app.ThermalMonitor.ThrottleAlertRaised += (_, snap) => _dispatcher.InvokeAsync(() =>
+        {
+            if (_enableThermalAlerts)
+            {
+                ThermalAlertRaised?.Invoke(this, ("Cảnh báo quá nhiệt / bóp xung!", $"{snap.Headline}\n{snap.Advisory}"));
+            }
+        });
 
         _app.Boost.StateChanged += (_, _) => _dispatcher.InvokeAsync(() =>
         {
@@ -334,6 +352,63 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         get => _bgHogsToolTip;
         private set => Set(ref _bgHogsToolTip, value);
     }
+
+    public event EventHandler<(string Title, string Message)>? ThermalAlertRaised;
+
+    /// <summary>"idle" | "ok" | "warn" | "danger"</summary>
+    public string ThermalStateKind
+    {
+        get => _thermalStateKind;
+        private set => Set(ref _thermalStateKind, value);
+    }
+
+    public string ThermalHeadline
+    {
+        get => _thermalHeadline;
+        private set => Set(ref _thermalHeadline, value);
+    }
+
+    public string ThermalDetail
+    {
+        get => _thermalDetail;
+        private set => Set(ref _thermalDetail, value);
+    }
+
+    public string ThermalToolTip
+    {
+        get => _thermalToolTip;
+        private set => Set(ref _thermalToolTip, value);
+    }
+
+    public bool IsThermalThrottling
+    {
+        get => _isThermalThrottling;
+        private set => Set(ref _isThermalThrottling, value);
+    }
+
+    public string ThermalAlertBannerText
+    {
+        get => _thermalAlertBannerText;
+        private set => Set(ref _thermalAlertBannerText, value);
+    }
+
+    public bool EnableThermalAlerts
+    {
+        get => _enableThermalAlerts;
+        set
+        {
+            if (Set(ref _enableThermalAlerts, value))
+            {
+                _app.ThermalMonitor.Enabled = value;
+                _state.EnableThermalAlerts = value;
+                SaveState();
+            }
+        }
+    }
+
+    public ICommand ResetThermalPeaksCommand => _resetThermalPeaksCommand ??= new RelayCommand(_ => _app.ThermalMonitor.ResetPeaks());
+
+    private ICommand? _resetThermalPeaksCommand;
 
     // ---------------------------------------------------------------- Gaming Boost runtime state
 
@@ -743,6 +818,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 _app.Log.Info("Phát hiện VBS hoặc Memory Integrity đang chạy. Xem trạng thái bảo mật trong phần chẩn đoán.");
             }
+
+            _app.ThermalMonitor.IsLaptop = _profile.IsLaptop;
+            _app.ThermalMonitor.HasNvidiaGpu = _profile.Gpus.Any(g => g.Vendor == GpuVendor.Nvidia);
+            _app.ThermalMonitor.TurboDisabledByCoolPreset = startPreset == UserPreset.Cool;
+            _app.ThermalMonitor.Start();
 
             // Auto-start Gaming Boost BEFORE the baseline measurement: the "Trước" column then shows the real timer
             // resolution, without an extra 30-tweak scan and without pre-filling the "Sau" column.
@@ -1260,6 +1340,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         _preset = preset;
+        if (_profile is not null)
+        {
+            _app.ThermalMonitor.TurboDisabledByCoolPreset = preset == UserPreset.Cool
+                || (_currentStates.TryGetValue(LaptopCoolTweak.TweakId, out var coolOn) && coolOn);
+        }
+
         OnPropertyChanged(nameof(IsCool));
         OnPropertyChanged(nameof(IsBalanced));
         OnPropertyChanged(nameof(IsCompetitive));
@@ -1597,6 +1683,32 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         OnPropertyChanged(nameof(HasHardwareAdvisories));
         OnPropertyChanged(nameof(HardwareAdvisoriesHeader));
+
+        if (_currentStates.TryGetValue(LaptopCoolTweak.TweakId, out var coolActive))
+        {
+            _app.ThermalMonitor.TurboDisabledByCoolPreset = _preset == UserPreset.Cool || coolActive;
+        }
+        else
+        {
+            _app.ThermalMonitor.TurboDisabledByCoolPreset = _preset == UserPreset.Cool;
+        }
+    }
+
+    private void ApplyThermalSnapshot(ThermalSnapshot snap)
+    {
+        ThermalStateKind = snap.OverallStatus switch
+        {
+            ThermalSeverity.Throttling => "danger",
+            ThermalSeverity.Warm => "warn",
+            _ => "ok",
+        };
+        ThermalHeadline = snap.Headline;
+        ThermalDetail = snap.Detail;
+        ThermalToolTip = string.Join("\n", new[] { snap.CpuReason, snap.GpuReason, snap.Advisory }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        IsThermalThrottling = snap.OverallStatus == ThermalSeverity.Throttling;
+        ThermalAlertBannerText = IsThermalThrottling
+            ? $"{snap.Headline} — {snap.Advisory}"
+            : string.Empty;
     }
 
     private void RefreshBoostStatus()

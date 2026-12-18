@@ -17,6 +17,8 @@ public sealed class WindowsNativeSystem : INativeSystem
 
     public CpuClockReading? SampleCpuClock() => WindowsTelemetry.SampleCpuClock();
 
+    public CpuThermalSample? SampleCpuThermal() => WindowsTelemetry.SampleCpuThermal();
+
     public GpuTelemetry? QueryNvidiaGpu() => WindowsTelemetry.QueryNvidiaGpu();
 
     public MemoryStatus GetMemoryStatus()

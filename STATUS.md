@@ -1,3 +1,8 @@
+# Cập nhật ngày 19/12/2026
+
+- Thêm hệ thống **theo dõi & cảnh báo quá nhiệt / bóp xung CPU & GPU theo thời gian thực** (`ThermalMonitorService` + `ThermalRules` + PDH `% Performance Limit` / `% Processor Time` / ACPI `MSAcpi_ThermalZoneTemperature` + NVML `nvidia-smi` throttle reason): thêm thẻ thứ 4 trên thanh trạng thái, banner cảnh báo đỏ kèm nút đặt lại đỉnh, thông báo khay hệ thống khi quá nhiệt kéo dài (có hysteresis & cooldown), công tắc bật/tắt lưu vào `state.json`, và tắt báo nhầm khe `PCIe Gen4 x8` trên laptop.
+- Build `Release` sạch **0 cảnh báo, 0 lỗi**; vượt qua **204/204 test**; xuất lại bản thực thi đơn `dist\GameOptimizer.exe`.
+
 # Cập nhật ngày 15/12/2026
 
 - Hoàn thiện 4 tính năng hoàn thiện cuối (trên nền 46 hạng mục tối ưu): **MSI Afterburner Auto-Profile** trong `GamingBoostService` & UI (tự đổi Profile 1–5 khi vào game, trả Profile khi thoát/dừng Boost, lưu vào `state.json`), **đo VRAM ứng dụng nền** qua PDH (`\GPU Process Memory(*)\Dedicated Usage` — cảnh báo khi app nền chiếm nhiều VRAM trên GPU ≤ 8 GB), **bộ so sánh PresentMon CSV (A/B)** tích hợp sẵn trong UI (Avg FPS, 1% Low, 0.1% Low, phân loại nghẽn CPU/GPU), và cập nhật toàn bộ [`README.md`](README.md).

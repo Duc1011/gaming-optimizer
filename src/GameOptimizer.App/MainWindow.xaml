@@ -247,6 +247,7 @@
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="10" />
             <Setter Property="Padding" Value="12,9" />
+            <Setter Property="Margin" Value="0,0,8,0" />
             <Style.Triggers>
                 <DataTrigger Binding="{Binding BgHogsStateKind}" Value="warn">
                     <Setter Property="Background" Value="{StaticResource Brush.WarnSoft}" />
@@ -268,6 +269,45 @@
                     <Setter Property="Foreground" Value="{StaticResource Brush.Warn}" />
                 </DataTrigger>
                 <DataTrigger Binding="{Binding BgHogsStateKind}" Value="ok">
+                    <Setter Property="Foreground" Value="{StaticResource Brush.Accent}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="ThermalHealthCard" TargetType="Border">
+            <Setter Property="Background" Value="{StaticResource Brush.Surface}" />
+            <Setter Property="BorderBrush" Value="{StaticResource Brush.Border}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="Padding" Value="12,9" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding ThermalStateKind}" Value="warn">
+                    <Setter Property="Background" Value="{StaticResource Brush.WarnSoft}" />
+                    <Setter Property="BorderBrush" Value="#66F5B547" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding ThermalStateKind}" Value="danger">
+                    <Setter Property="Background" Value="{StaticResource Brush.DangerSoft}" />
+                    <Setter Property="BorderBrush" Value="#88F2616A" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding ThermalStateKind}" Value="ok">
+                    <Setter Property="BorderBrush" Value="#442EE6A6" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="ThermalHeadlineText" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="FontSize" Value="12.5" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+            <Setter Property="Foreground" Value="{StaticResource Brush.Text}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding ThermalStateKind}" Value="warn">
+                    <Setter Property="Foreground" Value="{StaticResource Brush.Warn}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding ThermalStateKind}" Value="danger">
+                    <Setter Property="Foreground" Value="{StaticResource Brush.Danger}" />
+                </DataTrigger>
+                <DataTrigger Binding="{Binding ThermalStateKind}" Value="ok">
                     <Setter Property="Foreground" Value="{StaticResource Brush.Accent}" />
                 </DataTrigger>
             </Style.Triggers>
@@ -442,7 +482,7 @@
         </ItemsControl>
 
         <!-- ================= FPS Health & Diagnostic Advisory Banner ================= -->
-        <UniformGrid Grid.Row="2" Columns="3" Margin="0,0,0,10">
+        <UniformGrid Grid.Row="2" Columns="4" Margin="0,0,0,10">
             <!-- VBS / Memory Integrity (Read-only diagnostic) -->
             <Border Style="{StaticResource VbsHealthCard}" ToolTip="{Binding VbsToolTip}">
                 <StackPanel>
@@ -469,10 +509,34 @@
                     <TextBlock Text="{Binding BgHogsDetail}" Style="{StaticResource MutedText}" FontSize="11" Margin="0,3,0,0" />
                 </StackPanel>
             </Border>
+
+            <!-- Real-Time CPU & GPU Thermal / Throttling Monitor -->
+            <Border Style="{StaticResource ThermalHealthCard}" ToolTip="{Binding ThermalToolTip}">
+                <StackPanel>
+                    <TextBlock Text="{StaticResource Str.Health.ThermalTitle}" Foreground="{StaticResource Brush.Muted}" FontSize="10" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding ThermalHeadline}" Style="{StaticResource ThermalHeadlineText}" Margin="0,2,0,0" />
+                    <TextBlock Text="{Binding ThermalDetail}" Style="{StaticResource MutedText}" FontSize="11" Margin="0,3,0,0" />
+                </StackPanel>
+            </Border>
         </UniformGrid>
 
         <!-- ================= BIOS/Hardware advisories & Reboot banners ================= -->
         <StackPanel Grid.Row="3">
+            <!-- Live CPU / GPU Thermal Throttling Alert Banner -->
+            <Border Background="{StaticResource Brush.DangerSoft}" BorderBrush="#88F2616A" BorderThickness="1"
+                    CornerRadius="10" Padding="14,7" Margin="0,0,0,10"
+                    Visibility="{Binding IsThermalThrottling, Converter={StaticResource BoolToVis}}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding ThermalAlertBannerText}" Foreground="{StaticResource Brush.Danger}" FontWeight="SemiBold"
+                               FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0" />
+                    <Button Grid.Column="1" Style="{StaticResource ChipButton}" Content="{StaticResource Str.Thermal.ResetPeaks}"
+                            Command="{Binding ResetThermalPeaksCommand}" Margin="0" VerticalAlignment="Center" />
+                </Grid>
+            </Border>
             <!-- Collapsible BIOS / Hardware Bottleneck Advisory Strip -->
             <Border Background="{StaticResource Brush.WarnSoft}" BorderBrush="#66F5B547" BorderThickness="1"
                     CornerRadius="10" Padding="14,8" Margin="0,0,0,10"
@@ -713,8 +777,12 @@
                                 <TextBlock Text="{StaticResource Str.Tools.AutoStandby}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
                             <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableServicePause, Mode=TwoWay}"
-                                      ToolTip="{StaticResource Str.Tools.ServicePauseTip}" Margin="0,0,0,12">
+                                      ToolTip="{StaticResource Str.Tools.ServicePauseTip}" Margin="0,0,0,7">
                                 <TextBlock Text="{StaticResource Str.Tools.ServicePause}" FontSize="11.5" TextWrapping="Wrap" />
+                            </CheckBox>
+                            <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableThermalAlerts, Mode=TwoWay}"
+                                      ToolTip="{StaticResource Str.Tools.ThermalAlertsTip}" Margin="0,0,0,12">
+                                <TextBlock Text="{StaticResource Str.Tools.ThermalAlerts}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
 
                             <Button Style="{StaticResource SecondaryButton}" Content="{StaticResource Str.Tools.Purge}"

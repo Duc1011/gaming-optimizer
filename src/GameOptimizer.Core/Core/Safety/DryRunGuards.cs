@@ -112,6 +112,8 @@ internal sealed class ReadOnlyNativeSystem : INativeSystem
 
     public CpuClockReading? SampleCpuClock() => _inner.SampleCpuClock();
 
+    public CpuThermalSample? SampleCpuThermal() => _inner.SampleCpuThermal();
+
     public GpuTelemetry? QueryNvidiaGpu() => _inner.QueryNvidiaGpu();
 
     public bool PurgeStandbyList(out string error) => throw new DryRunViolationException("PurgeStandbyList");

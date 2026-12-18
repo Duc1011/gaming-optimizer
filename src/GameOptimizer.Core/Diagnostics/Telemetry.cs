@@ -8,6 +8,18 @@ namespace GameOptimizer.Diagnostics;
 /// <summary>Pure parsing / formatting for CPU and GPU telemetry (no Windows calls, unit-tested).</summary>
 public static class TelemetryFormat
 {
+    /// <summary>Converts ACPI tenths-of-Kelvin temperature into Celsius when within a plausible CPU sensor range (20..115 °C).</summary>
+    public static double? KelvinTenthsToCelsius(ulong rawTenthsKelvin)
+    {
+        if (rawTenthsKelvin == 0)
+        {
+            return null;
+        }
+
+        var celsius = (rawTenthsKelvin / 10.0) - 273.15;
+        return celsius is >= 20.0 and <= 115.0 ? celsius : null;
+    }
+
     public static bool TryParsePidFromGpuInstance(string? instanceName, out int pid)
     {
         pid = 0;

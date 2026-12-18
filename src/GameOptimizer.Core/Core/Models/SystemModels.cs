@@ -209,3 +209,42 @@ public sealed record DiagnosticSnapshot
     /// </summary>
     public IReadOnlyDictionary<string, bool> TweakOptimal { get; init; } = new Dictionary<string, bool>(StringComparer.Ordinal);
 }
+
+public enum ThermalSeverity
+{
+    Normal,
+    Warm,
+    Throttling,
+}
+
+public sealed record CpuThermalSample(
+    double? TemperatureC,
+    double? EffectiveMhz,
+    double? BaseMhz,
+    double? PerformancePercent,
+    double? LoadPercent,
+    double? PerformanceLimitPercent);
+
+public sealed record ThermalSnapshot(
+    DateTime SampledAt,
+    ThermalSeverity OverallStatus,
+    ThermalSeverity CpuStatus,
+    ThermalSeverity GpuStatus,
+    double? CpuTempC,
+    double? CpuClockMhz,
+    double? CpuBaseMhz,
+    double? CpuLoadPct,
+    double? CpuPerfLimitPct,
+    string CpuReason,
+    double? GpuTempC,
+    double? GpuClockMhz,
+    double? GpuPowerWatts,
+    string? GpuThrottleReason,
+    string GpuReason,
+    double? PeakCpuTempC,
+    double? PeakGpuTempC,
+    int ThrottleEventCount,
+    DateTime? LastThrottleAt,
+    string Headline,
+    string Detail,
+    string Advisory);

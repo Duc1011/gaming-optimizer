@@ -105,6 +105,9 @@ public interface INativeSystem
     /// <summary>Samples the real CPU clock (blocks ~250 ms: the counter needs two readings). Null when unavailable.</summary>
     CpuClockReading? SampleCpuClock() => null;
 
+    /// <summary>Samples CPU clock, utilization, performance limit, and ACPI thermal sensor (when exposed).</summary>
+    CpuThermalSample? SampleCpuThermal() => null;
+
     /// <summary>NVIDIA telemetry via nvidia-smi. Wakes a sleeping laptop dGPU, so callers decide when to ask.</summary>
     GpuTelemetry? QueryNvidiaGpu() => null;
 }

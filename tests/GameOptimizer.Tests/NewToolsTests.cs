@@ -340,4 +340,167 @@ public sealed class NewToolsTests
         Assert.True(bad is null);
         Assert.True(!string.IsNullOrWhiteSpace(badErr));
     }
+
+    // ------------------------------------------------------------------ CPU & GPU thermal monitoring
+
+    [Test]
+    public void KelvinTenthsToCelsius_FiltersInvalidAndConvertsValidRange()
+    {
+        Assert.Equal(70.05, Math.Round(TelemetryFormat.KelvinTenthsToCelsius(3432)!.Value, 2));
+        Assert.True(TelemetryFormat.KelvinTenthsToCelsius(0) is null);
+        Assert.True(TelemetryFormat.KelvinTenthsToCelsius(5000) is null, "above 115C sensor noise rejected");
+        Assert.True(TelemetryFormat.KelvinTenthsToCelsius(2800) is null, "below 20C sensor noise rejected");
+    }
+
+    [Test]
+    public void ThermalRules_DetectsGpuAndCpuThrottling_IgnoresPowerCapAlone_AndRespectsCoolPreset()
+    {
+        var now = DateTime.UtcNow;
+
+        // GPU Power Cap alone at 72°C is normal GPU boost behavior, NOT overheating.
+        var normalPowerCap = ThermalRules.Evaluate(
+            new CpuThermalSample(72, 4100, 3200, 128, 55, 100),
+            new GpuTelemetry(72, 1850, 75, ThrottleReason: "Giới hạn điện (Power Cap)"),
+            turboDisabledByCoolPreset: false,
+            peakCpuTempC: null,
+            peakGpuTempC: null,
+            throttleEventCount: 0,
+            lastThrottleAt: null,
+            now);
+        Assert.Equal(ThermalSeverity.Normal, normalPowerCap.OverallStatus);
+
+        // GPU >= 86°C or NVML Thermal flag -> Throttling.
+        var gpuHot = ThermalRules.Evaluate(
+            new CpuThermalSample(75, 4000, 3200, 125, 45, 100),
+            new GpuTelemetry(87, 1320, 62, ThrottleReason: "Quá nhiệt (Thermal)"),
+            turboDisabledByCoolPreset: false,
+            peakCpuTempC: null,
+            peakGpuTempC: null,
+            throttleEventCount: 0,
+            lastThrottleAt: null,
+            now);
+        Assert.Equal(ThermalSeverity.Throttling, gpuHot.GpuStatus);
+        Assert.Equal(ThermalSeverity.Throttling, gpuHot.OverallStatus);
+        Assert.True(gpuHot.Headline.Contains("BÓP XUNG GPU", StringComparison.Ordinal), gpuHot.Headline);
+
+        // GPU 82°C -> Warm.
+        var gpuWarm = ThermalRules.Evaluate(
+            null,
+            new GpuTelemetry(82, 1750, 70),
+            false, null, null, 0, null, now);
+        Assert.Equal(ThermalSeverity.Warm, gpuWarm.GpuStatus);
+
+        // CPU >= 95°C -> Throttling.
+        var cpuHot = ThermalRules.Evaluate(
+            new CpuThermalSample(96, 3100, 3200, 97, 75, 92),
+            null,
+            false, null, null, 0, null, now);
+        Assert.Equal(ThermalSeverity.Throttling, cpuHot.CpuStatus);
+
+        // CPU without ACPI °C: heavy load + PerformanceLimit < 85% -> Throttling!
+        var cpuPerfLimit = ThermalRules.Evaluate(
+            new CpuThermalSample(null, 2800, 3200, 87, 65, 78),
+            null,
+            false, null, null, 0, null, now);
+        Assert.Equal(ThermalSeverity.Throttling, cpuPerfLimit.CpuStatus);
+
+        // CPU under heavy load with clock < 85% of base -> Throttling normally, Normal when Cool preset intentionally turned Turbo off!
+        var cpuClockDrop = ThermalRules.Evaluate(
+            new CpuThermalSample(null, 2400, 3200, 75, 80, 100),
+            null,
+            turboDisabledByCoolPreset: false,
+            null, null, 0, null, now);
+        Assert.Equal(ThermalSeverity.Throttling, cpuClockDrop.CpuStatus);
+
+        var cpuCoolPreset = ThermalRules.Evaluate(
+            new CpuThermalSample(null, 3136, 3200, 98, 80, 100),
+            null,
+            turboDisabledByCoolPreset: true,
+            null, null, 0, null, now);
+        Assert.Equal(ThermalSeverity.Normal, cpuCoolPreset.CpuStatus);
+    }
+
+    [Test]
+    public void ThermalMonitor_Hysteresis_Cooldown_BatteryGuard_ResetPeaks_AndStateRoundTrip()
+    {
+        var native = new FakeNative
+        {
+            CurrentPowerSource = PowerSource.Ac,
+            CpuThermal = new CpuThermalSample(96, 2900, 3200, 90, 85, 80),
+            Gpu = new GpuTelemetry(87, 1300, 60, ThrottleReason: "Quá nhiệt (Thermal)"),
+        };
+        using var monitor = new ThermalMonitorService(native, NullLogSink.Instance)
+        {
+            IsLaptop = true,
+            HasNvidiaGpu = true,
+            ConsecutiveSamplesForAlert = 2,
+            AlertCooldown = TimeSpan.FromMinutes(3),
+        };
+
+        var alerts = new List<ThermalSnapshot>();
+        monitor.ThrottleAlertRaised += (_, s) => alerts.Add(s);
+
+        var t0 = DateTime.UtcNow;
+        // 1st throttling sample -> hysteresis suppresses alert (0 alerts yet).
+        var s1 = monitor.SampleOnce(t0);
+        Assert.Equal(ThermalSeverity.Throttling, s1.OverallStatus);
+        Assert.Equal(0, alerts.Count, "single sample must not alert");
+        Assert.Equal(0, s1.ThrottleEventCount);
+
+        // 2nd consecutive throttling sample -> fires alert and increments count.
+        var s2 = monitor.SampleOnce(t0.AddSeconds(5));
+        Assert.Equal(1, alerts.Count);
+        Assert.Equal(1, s2.ThrottleEventCount);
+        Assert.Equal(96d, s2.PeakCpuTempC);
+        Assert.Equal(87d, s2.PeakGpuTempC);
+
+        // 3rd sample inside 3-minute cooldown -> no duplicate alert.
+        monitor.SampleOnce(t0.AddSeconds(10));
+        Assert.Equal(1, alerts.Count, "cooldown suppresses duplicate alerts");
+
+        // Battery guard: on laptop battery, QueryNvidiaGpu must NOT be called.
+        var queriesBeforeBattery = native.GpuQueries;
+        native.CurrentPowerSource = PowerSource.Battery;
+        native.CpuThermal = new CpuThermalSample(62, 3100, 3200, 97, 20, 100);
+        var sBattery = monitor.SampleOnce(t0.AddMinutes(4));
+        Assert.Equal(queriesBeforeBattery, native.GpuQueries, "laptop battery must not wake NVIDIA dGPU");
+        Assert.Equal(ThermalSeverity.Normal, sBattery.OverallStatus);
+
+        // After cooldown and back to AC + throttling twice -> fires 2nd alert.
+        native.CurrentPowerSource = PowerSource.Ac;
+        native.CpuThermal = new CpuThermalSample(97, 2800, 3200, 88, 90, 75);
+        monitor.SampleOnce(t0.AddMinutes(5));
+        var sBackHot = monitor.SampleOnce(t0.AddMinutes(5).AddSeconds(5));
+        Assert.Equal(2, alerts.Count);
+        Assert.Equal(2, sBackHot.ThrottleEventCount);
+
+        // ResetPeaks resets peaks & throttle count.
+        monitor.ResetPeaks();
+        Assert.Equal(0, monitor.LatestSnapshot!.ThrottleEventCount);
+
+        // AppState.EnableThermalAlerts round-trips via JSON.
+        var dir = Path.Combine(Path.GetTempPath(), "GoThermalTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new JsonAppStateStore(Path.Combine(dir, "state.json"));
+            store.Save(new AppState { EnableThermalAlerts = false });
+            Assert.False(store.Load().EnableThermalAlerts);
+        }
+        finally
+        {
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+    }
+
+    [Test]
+    public void HardwareAdvisories_DoesNotFalsePositivePcieX8OnLaptop()
+    {
+        var laptop = Profiles.RyzenLaptop(onBattery: false);
+        var laptopX8Gpu = new GpuTelemetry(60, 1500, 45, PcieLinkSummary: "PCIe Gen4 x8 (tối đa Gen4 x16)", PcieLinkMismatch: true);
+        var advisories = DiagnosticService.BuildHardwareAdvisories(laptop, laptopX8Gpu);
+        Assert.False(advisories.Any(a => a.Contains("PCIe", StringComparison.OrdinalIgnoreCase)), "wired x8 on laptop must not false-positive");
+    }
 }

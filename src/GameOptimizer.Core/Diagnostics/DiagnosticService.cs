@@ -257,7 +257,7 @@ public sealed class DiagnosticService : IDiagnosticService
             list.Add($"Màn hình đang chạy {profile.CurrentRefreshHz} Hz (hỗ trợ tối đa {profile.MaxSupportedRefreshHz} Hz): vào Settings → System → Display → Advanced display để chuyển lên {profile.MaxSupportedRefreshHz} Hz.");
         }
 
-        if (gpu?.PcieLinkMismatch == true)
+        if (gpu?.PcieLinkMismatch == true && !profile.IsLaptop)
         {
             list.Add($"Khe PCIe GPU đang chạy dưới chuẩn ({gpu.PcieLinkSummary}): kiểm tra lại khe PCIe x16 gần CPU hoặc dây riser.");
         }

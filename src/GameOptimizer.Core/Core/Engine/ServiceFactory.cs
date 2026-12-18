@@ -37,10 +37,14 @@ public sealed class AppServices : IDisposable
     /// <summary>Persistent user settings / run history (%ProgramData%\GameOptimizer\state.json).</summary>
     public required IAppStateStore StateStore { get; init; }
 
+    /// <summary>Real-time CPU &amp; GPU thermal throttling monitor.</summary>
+    public required ThermalMonitorService ThermalMonitor { get; init; }
+
     internal IDisposable? ExtraDisposable { get; init; }
 
     public void Dispose()
     {
+        ThermalMonitor.Dispose();
         Boost.Dispose();
         ExtraDisposable?.Dispose();
     }
@@ -88,6 +92,7 @@ public static class ServiceFactory
         var orchestrator = new TweakOrchestrator(catalog, services, backup, log, new RestorePointService(runner, registry));
         var afterburner = new WindowsAfterburnerController();
         var boost = new GamingBoostService(native, log, processBoost, serviceController, afterburner);
+        var thermal = new ThermalMonitorService(native, log);
 
         return new AppServices
         {
@@ -103,6 +108,7 @@ public static class ServiceFactory
             DataDirectory = dataDir,
             LogDirectory = logDir,
             StateStore = new JsonAppStateStore(Path.Combine(dataDir, "state.json")),
+            ThermalMonitor = thermal,
             ExtraDisposable = nvApi,
         };
     }

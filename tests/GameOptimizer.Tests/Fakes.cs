@@ -394,6 +394,10 @@ public sealed class FakeNative : INativeSystem
 
     public int GpuQueries { get; private set; }
 
+    public CpuThermalSample? CpuThermal { get; set; } = new(65.0, 4100, 3200, 128.0, 22.0, 100.0);
+
+    public CpuThermalSample? SampleCpuThermal() => CpuThermal;
+
     public GpuTelemetry? QueryNvidiaGpu()
     {
         GpuQueries++;
