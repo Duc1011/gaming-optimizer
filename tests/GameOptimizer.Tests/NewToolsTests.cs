@@ -429,8 +429,26 @@ public sealed class NewToolsTests
             CpuThermal = new CpuThermalSample(96, 2900, 3200, 90, 85, 80),
             Gpu = new GpuTelemetry(87, 1300, 60, ThrottleReason: "Quá nhiệt (Thermal)"),
         };
+        // Default configuration is silent (no popups or alert logs).
+        Assert.False(new AppState().EnableThermalAlerts);
+        using var silentMonitor = new ThermalMonitorService(native, NullLogSink.Instance)
+        {
+            IsLaptop = true,
+            HasNvidiaGpu = true,
+            ConsecutiveSamplesForAlert = 2,
+            AlertCooldown = TimeSpan.FromMinutes(3),
+        };
+        Assert.False(silentMonitor.Enabled);
+        var silentAlerts = new List<ThermalSnapshot>();
+        silentMonitor.ThrottleAlertRaised += (_, s) => silentAlerts.Add(s);
+        var tSilent = DateTime.UtcNow;
+        silentMonitor.SampleOnce(tSilent);
+        silentMonitor.SampleOnce(tSilent.AddSeconds(5));
+        Assert.Equal(0, silentAlerts.Count, "default silent monitor must not raise alerts");
+
         using var monitor = new ThermalMonitorService(native, NullLogSink.Instance)
         {
+            Enabled = true,
             IsLaptop = true,
             HasNvidiaGpu = true,
             ConsecutiveSamplesForAlert = 2,

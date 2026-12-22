@@ -1,0 +1,145 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version number without leading v (e.g. 1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Determine and validate version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $raw = $env:INPUT_VERSION.Trim()
+          } else {
+            $raw = $env:REF_NAME.Trim()
+          }
+          $version = $raw.TrimStart('v')
+          if ($version -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid version '$raw'. Expected semantic version format X.Y.Z (e.g. 1.0.0 or v1.0.0)."
+          }
+          $tag = "v$version"
+          "VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "Preparing release $tag (version $version)"
+
+      - name: Build solution (Release)
+        run: dotnet build GameOptimizer.sln -c Release
+
+      - name: Run unit tests
+        run: dotnet run --project tests/GameOptimizer.Tests/GameOptimizer.Tests.csproj -c Release --no-build
+
+      - name: Publish single-file self-contained executable
+        run: |
+          dotnet publish src/GameOptimizer.App/GameOptimizer.App.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:Version=$env:VERSION `
+            -p:FileVersion="$env:VERSION.0" `
+            -p:AssemblyVersion="$env:VERSION.0" `
+            -o dist/portable
+
+      - name: Package portable ZIP
+        run: |
+          New-Item -ItemType Directory -Path dist/release -Force | Out-Null
+          $zipPath = "dist/release/GameOptimizer-v$env:VERSION-win-x64-portable.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path "dist/portable/GameOptimizer.exe", "README.md", "LICENSE" -DestinationPath $zipPath
+          Write-Host "Created $zipPath"
+
+      - name: Build Windows installer (Inno Setup)
+        run: |
+          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+          $iscc = if ($isccCmd) { $isccCmd.Source } else { $null }
+          if (-not $iscc) {
+            $defaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultIscc) {
+              $iscc = $defaultIscc
+            }
+          }
+          if (-not $iscc) {
+            Write-Host "Installing Inno Setup via Chocolatey..."
+            choco install innosetup -y --no-progress
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup compiler (ISCC.exe) not found."
+          }
+          & $iscc `
+            "/DAppVersion=$env:VERSION" `
+            "/DSourceExe=..\dist\portable\GameOptimizer.exe" `
+            "/DOutputDir=..\dist\release" `
+            tools\installer.iss
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC failed with exit code $LASTEXITCODE."
+          }
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          $files = @(
+            "dist/release/GameOptimizer-Setup-v$env:VERSION.exe",
+            "dist/release/GameOptimizer-v$env:VERSION-win-x64-portable.zip"
+          )
+          $lines = foreach ($file in $files) {
+            if (-not (Test-Path $file)) {
+              throw "Missing release artifact: $file"
+            }
+            $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            $name = Split-Path -Path $file -Leaf
+            "$hash  $name"
+          }
+          $lines | Set-Content -Path "dist/release/SHA256SUMS.txt" -Encoding ascii
+          Write-Host "SHA256SUMS.txt:"
+          Get-Content "dist/release/SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: 1-Click Gaming Optimizer ${{ env.TAG }}
+          generate_release_notes: true
+          files: |
+            dist/release/GameOptimizer-Setup-v${{ env.VERSION }}.exe
+            dist/release/GameOptimizer-v${{ env.VERSION }}-win-x64-portable.zip
+            dist/release/SHA256SUMS.txt
+          body: |
+            ### Tải về
+            - **Bản cài đặt (khuyên dùng):** `GameOptimizer-Setup-v${{ env.VERSION }}.exe` — tự động cài vào `Program Files`, tạo shortcut Desktop & Start Menu, gỡ cài đặt chuẩn trong Windows Settings.
+            - **Bản Portable (chạy ngay):** `GameOptimizer-v${{ env.VERSION }}-win-x64-portable.zip` — giải nén rồi mở `GameOptimizer.exe`, không cần cài đặt hay cài thêm .NET 8.
+            - **Kiểm tra toàn vẹn:** `SHA256SUMS.txt`
+
+            ### Lưu ý Windows SmartScreen
+            Ứng dụng là mã nguồn mở và chưa mua chứng chỉ ký số (Code Signing), nên lần đầu mở file Windows có thể hiển thị cảnh báo *"Windows protected your PC"*. Bạn có thể bấm **More info → Run anyway** (file được build công khai 100% qua GitHub Actions).
+
+            ### Kiểm tra mã băm SHA-256 (PowerShell)
+            ```powershell
+            Get-FileHash .\GameOptimizer-Setup-v${{ env.VERSION }}.exe -Algorithm SHA256
+            ```

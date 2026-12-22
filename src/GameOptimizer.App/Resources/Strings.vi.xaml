@@ -73,8 +73,6 @@
     <sys:String x:Key="Str.Tools.AutoStandbyTip">Tự động dọn bộ nhớ Standby (kiểu ISLC) khi RAM trống thật sự dưới 1 GB và Standby từ 1 GB trở lên (tối đa mỗi 30 giây).</sys:String>
     <sys:String x:Key="Str.Tools.ServicePause">Tạm dừng WSearch khi đang trong trận</sys:String>
     <sys:String x:Key="Str.Tools.ServicePauseTip">Tạm dừng dịch vụ đánh chỉ mục Windows Search (WSearch) khi game đang chạy toàn màn hình để tránh nghẽn đĩa, tự khởi động lại ngay khi thoát game hoặc tắt Gaming Boost.</sys:String>
-    <sys:String x:Key="Str.Tools.ThermalAlerts">Cảnh báo quá nhiệt / bóp xung CPU &amp; GPU</sys:String>
-    <sys:String x:Key="Str.Tools.ThermalAlertsTip">Theo dõi nhiệt độ, giới hạn hiệu năng CPU và trạng thái bóp xung nhiệt GPU theo thời gian thực (an toàn Anti-Cheat). Hiện cảnh báo ở màn hình chính và khay hệ thống khi quá nhiệt kéo dài (~10 giây).</sys:String>
     <sys:String x:Key="Str.Tools.Purge">Dọn RAM Standby</sys:String>
     <sys:String x:Key="Str.Tools.NetworkSection">MẠNG / PING (KHÔNG TĂNG FPS)</sys:String>
     <sys:String x:Key="Str.Tools.Flush">Flush DNS / ARP</sys:String>

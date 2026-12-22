@@ -777,12 +777,8 @@
                                 <TextBlock Text="{StaticResource Str.Tools.AutoStandby}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
                             <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableServicePause, Mode=TwoWay}"
-                                      ToolTip="{StaticResource Str.Tools.ServicePauseTip}" Margin="0,0,0,7">
+                                      ToolTip="{StaticResource Str.Tools.ServicePauseTip}" Margin="0,0,0,12">
                                 <TextBlock Text="{StaticResource Str.Tools.ServicePause}" FontSize="11.5" TextWrapping="Wrap" />
-                            </CheckBox>
-                            <CheckBox Style="{StaticResource CompactSwitch}" IsChecked="{Binding EnableThermalAlerts, Mode=TwoWay}"
-                                      ToolTip="{StaticResource Str.Tools.ThermalAlertsTip}" Margin="0,0,0,12">
-                                <TextBlock Text="{StaticResource Str.Tools.ThermalAlerts}" FontSize="11.5" TextWrapping="Wrap" />
                             </CheckBox>
 
                             <Button Style="{StaticResource SecondaryButton}" Content="{StaticResource Str.Tools.Purge}"

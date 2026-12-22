@@ -317,7 +317,7 @@ public sealed class ThermalMonitorService : IDisposable
 
     public bool IsRunning { get; private set; }
 
-    public bool Enabled { get; set; } = true;
+    public bool Enabled { get; set; } = false;
 
     public bool IsLaptop { get; set; }
 
@@ -467,7 +467,7 @@ public sealed class ThermalMonitorService : IDisposable
             }
             else
             {
-                if (_wasAlerted && snapshot.OverallStatus == ThermalSeverity.Normal)
+                if (Enabled && _wasAlerted && snapshot.OverallStatus == ThermalSeverity.Normal)
                 {
                     logRecovery = true;
                 }

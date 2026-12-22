@@ -87,14 +87,6 @@ internal sealed class TrayIcon : IDisposable
         }
     }
 
-    public void ShowWarning(string title, string text)
-    {
-        if (!_disposed)
-        {
-            _icon.ShowBalloonTip(7000, title, text, Forms.ToolTipIcon.Warning);
-        }
-    }
-
     public void Dispose()
     {
         if (_disposed)

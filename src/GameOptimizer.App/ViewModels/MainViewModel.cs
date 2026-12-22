@@ -91,7 +91,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private string _thermalToolTip = string.Empty;
     private bool _isThermalThrottling;
     private string _thermalAlertBannerText = string.Empty;
-    private bool _enableThermalAlerts = true;
 
     // Runtime Gaming Boost live status
     private string _boostProcessStatusText = "Gaming Boost đang tắt.";
@@ -114,16 +113,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _app.Boost.EnableAfterburnerAutoProfile = _enableAfterburnerAutoProfile = _state.EnableAfterburnerAutoProfile;
         _app.Boost.AfterburnerGameProfile = _afterburnerGameProfile = Math.Clamp(_state.AfterburnerGameProfile, 1, 5);
         _app.Boost.AfterburnerIdleProfile = _afterburnerIdleProfile = _state.AfterburnerIdleProfile is >= 1 and <= 5 ? _state.AfterburnerIdleProfile : 0;
-        _app.ThermalMonitor.Enabled = _enableThermalAlerts = _state.EnableThermalAlerts;
+        _app.ThermalMonitor.Enabled = false;
 
         _app.ThermalMonitor.SnapshotUpdated += (_, snap) => _dispatcher.InvokeAsync(() => ApplyThermalSnapshot(snap));
-        _app.ThermalMonitor.ThrottleAlertRaised += (_, snap) => _dispatcher.InvokeAsync(() =>
-        {
-            if (_enableThermalAlerts)
-            {
-                ThermalAlertRaised?.Invoke(this, ("Cảnh báo quá nhiệt / bóp xung!", $"{snap.Headline}\n{snap.Advisory}"));
-            }
-        });
 
         _app.Boost.StateChanged += (_, _) => _dispatcher.InvokeAsync(() =>
         {
@@ -353,8 +345,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         private set => Set(ref _bgHogsToolTip, value);
     }
 
-    public event EventHandler<(string Title, string Message)>? ThermalAlertRaised;
-
     /// <summary>"idle" | "ok" | "warn" | "danger"</summary>
     public string ThermalStateKind
     {
@@ -390,20 +380,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         get => _thermalAlertBannerText;
         private set => Set(ref _thermalAlertBannerText, value);
-    }
-
-    public bool EnableThermalAlerts
-    {
-        get => _enableThermalAlerts;
-        set
-        {
-            if (Set(ref _enableThermalAlerts, value))
-            {
-                _app.ThermalMonitor.Enabled = value;
-                _state.EnableThermalAlerts = value;
-                SaveState();
-            }
-        }
     }
 
     public ICommand ResetThermalPeaksCommand => _resetThermalPeaksCommand ??= new RelayCommand(_ => _app.ThermalMonitor.ResetPeaks());

@@ -1,10 +1,30 @@
 # 1-Click Gaming Optimizer
 
+[![Latest Release](https://img.shields.io/github/v/release/Duc1011/gaming-optimizer?label=Release&color=16a34a)](https://github.com/Duc1011/gaming-optimizer/releases/latest)
+[![CI](https://github.com/Duc1011/gaming-optimizer/actions/workflows/ci.yml/badge.svg)](https://github.com/Duc1011/gaming-optimizer/actions/workflows/ci.yml)
+![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078d4)
+![.NET](https://img.shields.io/badge/.NET-8.0-512bd4)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 Ứng dụng Windows 10/11 tối ưu hệ thống để đạt **FPS trung bình, 1% Low và độ mượt frametime tối đa chỉ với 1 chạm**, kèm cơ chế **Xem trước (Dry-Run)** và **Khôi phục mặc định 100%** về đúng nguyên trạng ban đầu.
 
 Mọi thay đổi đều dựa trên Windows Internals, kiểm tra phần cứng tự động trước khi chạy, ghi nhận bản sao lưu trước khi chỉnh sửa và kiểm toán tĩnh bởi `BlacklistAuditTests`.
 
 > Quy tắc kỹ thuật & an toàn của dự án nằm trong [`AI.md`](AI.md).
+
+---
+
+## Tải về (Download)
+
+Tải phiên bản mới nhất tại **[GitHub Releases](https://github.com/Duc1011/gaming-optimizer/releases/latest)** *(đã tích hợp sẵn .NET 8, không cần cài thêm runtime)*:
+
+| Gói tải về | Dành cho | Ghi chú |
+|---|---|---|
+| **`GameOptimizer-Setup-vX.Y.Z.exe`** *(khuyên dùng)* | Đa số người dùng | Tự cài vào `Program Files`, tạo shortcut Desktop & Start Menu, gỡ cài đặt chuẩn trong *Settings → Apps* (giữ nguyên bản sao lưu). |
+| **`GameOptimizer-vX.Y.Z-win-x64-portable.zip`** | Thích dùng ngay | Giải nén và chạy thẳng `GameOptimizer.exe`, không cần cài đặt. |
+| **`SHA256SUMS.txt`** | Kiểm tra toàn vẹn | Dùng `Get-FileHash <file> -Algorithm SHA256` để đối chiếu. |
+
+> **Lưu ý về Windows SmartScreen:** Ứng dụng là mã nguồn mở và chưa có chứng chỉ ký số (Code Signing), nên lần đầu mở file Windows có thể hiển thị *"Windows protected your PC"*. Bạn có thể bấm **More info → Run anyway** — mọi bản phát hành đều được build và chạy test công khai 100% trên GitHub Actions từ mã nguồn trong repo này.
 
 ---
 
@@ -95,6 +115,7 @@ Mọi thay đổi đều dựa trên Windows Internals, kiểm tra phần cứng
   - **Tùy chọn runtime:** Timer Resolution `0.5 ms` (AC-only, tự khóa trên Win11 nếu chưa bật Global Timer), tự dọn Standby RAM khi RAM trống < 1 GB, tạm dừng `WSearch` trong trận (lưu cờ `WSearchPausedByApp` để tự bật lại nếu app tắt đột ngột), và **tự chuyển Profile MSI Afterburner** khi vào/thoát game.
 - **Chẩn đoán & So sánh hiệu năng:**
   - Cảnh báo cổ chai phần cứng/BIOS (RAM 1 thanh/chưa bật XMP, màn hình kẹt 60Hz, tụt làn PCIe khi có tải, GPU bị bóp xung do nhiệt/điện).
+  - Thẻ **Nhiệt độ & Bóp xung (CPU / GPU)** cập nhật thụ động theo thời gian thực ngay trong giao diện app (ghi nhận đỉnh nhiệt độ, không bật popup làm phiền khi chơi game).
   - Đo **VRAM riêng bị ứng dụng nền chiếm** qua PDH (`\GPU Process Memory(*)\Dedicated Usage`).
   - **Bộ so sánh PresentMon CSV (A/B)** tích hợp sẵn: nạp file CSV Trước (A) & Sau (B) để tính Avg FPS, 1% Low, 0.1% Low và nhận diện nghẽn CPU hay GPU.
   - Tích hợp kiểm tra xung CPU khi tải 2 giây, theo dõi sai lệch Power Plan ngoài app (`PowerDrift`), và chạy ngầm khay hệ thống (`--tray`).
@@ -106,7 +127,7 @@ Mọi thay đổi đều dựa trên Windows Internals, kiểm tra phần cứng
 - **Snapshot JSON trước khi sửa:** Lưu nguyên trạng mọi giá trị gốc (Registry, Power Plan/AC/Overlay, NVAPI Base & Per-Game, BCD chuẩn hóa, Services, Scheduled Tasks, Defender exclusions, LSA privileges, Local GPO) vào `%ProgramData%\GameOptimizer\backups\baseline.json` (có `TopUpSnapshot` khi bổ sung mục mới).
 - **Quản lý cấu hình bền vững:** Lưu tại `%ProgramData%\GameOptimizer\state.json` tách biệt với bản sao lưu hệ thống.
 - **BitLocker & Local GPO Guard:** Tự kiểm tra & tạm dừng BitLocker 1 lần khởi động lại trước mọi thao tác ghi BCD (fail-closed nếu không xác định được); fallback Local GPO an toàn khi khóa policy bị OS khóa quyền ghi trực tiếp.
-- **Kiểm toán tĩnh & Unit Tests:** **200 unit tests** tự viết (không cần NuGet, chạy với hệ thống giả lập), gồm `BlacklistAuditTests` khóa cứng danh sách cấm vĩnh viễn (`useplatformclock`, `tscsyncpolicy`, tắt Defender/Firewall, xóa Pagefile, `WinRing0`, inject tiến trình, key placebo) và giữ toàn bộ mục nhạy cảm trong `CustomOnly`.
+- **Kiểm toán tĩnh & Unit Tests:** **204 unit tests** tự viết (không cần NuGet, chạy với hệ thống giả lập), gồm `BlacklistAuditTests` khóa cứng danh sách cấm vĩnh viễn (`useplatformclock`, `tscsyncpolicy`, tắt Defender/Firewall, xóa Pagefile, `WinRing0`, inject tiến trình, key placebo) và giữ toàn bộ mục nhạy cảm trong `CustomOnly`.
 - **Log:** `%ProgramData%\GameOptimizer\logs\app-YYYYMMDD.log`.
 
 ---
@@ -116,7 +137,7 @@ Mọi thay đổi đều dựa trên Windows Internals, kiểm tra phần cứng
 Yêu cầu **.NET 8 SDK** trên Windows 10/11 x64:
 
 ```bat
-build.bat          :: chạy toàn bộ 200 unit tests → build Release → đóng gói dist\GameOptimizer.exe
+build.bat          :: chạy toàn bộ 204 unit tests → build Release → đóng gói dist\GameOptimizer.exe
 build.bat lite     :: đóng gói bản nhẹ (~2 MB) tại dist\lite\GameOptimizer.exe (cần .NET 8 Desktop Runtime)
 ```
 
@@ -126,3 +147,22 @@ Cài đặt vào `C:\Program Files\GameOptimizer` và tạo shortcut Desktop / S
 install.bat              :: cài đặt / cập nhật bản mới
 install.bat -Uninstall   :: gỡ cài đặt (giữ lại log và backups trong %ProgramData%\GameOptimizer)
 ```
+
+---
+
+## Phát hành bản mới (GitHub Release tự động)
+
+Repo đã cấu hình sẵn GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) và Release ([`.github/workflows/release.yml`](.github/workflows/release.yml)). Để phát hành phiên bản mới:
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+Workflow sẽ tự động build `Release`, chạy toàn bộ **204 unit tests**, đóng gói `GameOptimizer-Setup-v1.0.0.exe` (Inno Setup) + `GameOptimizer-v1.0.0-win-x64-portable.zip` + `SHA256SUMS.txt` và đăng lên mục **Releases** trên GitHub. Bạn cũng có thể chạy thủ công từ tab **Actions → Release → Run workflow**.
+
+---
+
+## Giấy phép (License)
+
+Phát hành theo giấy phép [MIT License](LICENSE).

@@ -99,7 +99,7 @@ public sealed class AppState
     public bool WSearchPausedByApp { get; set; }
 
     /// <summary>Real-time CPU &amp; GPU overheating / thermal throttling alert monitor.</summary>
-    public bool EnableThermalAlerts { get; set; } = true;
+    public bool EnableThermalAlerts { get; set; } = false;
 
     /// <summary>Closing the window (X) hides the app in the tray so Gaming Boost keeps running; "Thoát hẳn" quits.</summary>
     public bool CloseToTray { get; set; } = true;

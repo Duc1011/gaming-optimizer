@@ -81,7 +81,6 @@ public partial class App : Application
             }
         };
         window.ViewModel.PropertyChanged += OnViewModelChanged;
-        window.ViewModel.ThermalAlertRaised += (_, alert) => _tray?.ShowWarning(alert.Title, alert.Message);
         _tray.SetBoost(window.ViewModel.IsBoostOn, window.ViewModel.IsIdle);
         _tray.SetExitEnabled(window.ViewModel.IsIdle);
 
